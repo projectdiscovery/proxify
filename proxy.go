@@ -529,7 +529,16 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 		// for each socks5 proxy create a dialer
 		socks5Dialers := make(map[string]proxy.Dialer)
 		for _, socks5Proxy := range p.options.UpstreamSOCKS5Proxies {
-			dialer, err := proxy.SOCKS5("tcp", socks5Proxy, nil, proxy.Direct)
+			proxyURL, err := url.Parse(socks5Proxy)
+			if err != nil {
+				return nil, err
+			}
+			var auth *proxy.Auth
+			if proxyURL.User != nil {
+				password, _ := proxyURL.User.Password()
+				auth = &proxy.Auth{User: proxyURL.User.Username(), Password: password}
+			}
+			dialer, err := proxy.SOCKS5("tcp", proxyURL.Host, auth, proxy.Direct)
 			if err != nil {
 				return nil, err
 			}

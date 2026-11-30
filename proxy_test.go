@@ -18,6 +18,8 @@ import (
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
+	rbtransport "github.com/projectdiscovery/roundrobin/transport"
+	"github.com/things-go/go-socks5"
 )
 
 func TestProxyForwardsPOSTBody(t *testing.T) {
@@ -249,5 +251,63 @@ func TestProxyForwardsPOSTBodyWithHAR(t *testing.T) {
 	}
 	if !strings.Contains(string(data), payload[:32]) {
 		t.Fatalf("HAR missing request body: %s", data)
+	}
+}
+
+func TestGetRoundTripperSOCKS5Upstream(t *testing.T) {
+	for _, authenticated := range []bool{false, true} {
+		name := "no-auth"
+		if authenticated {
+			name = "username-password"
+		}
+		t.Run(name, func(t *testing.T) {
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, "through socks5")
+			}))
+			defer target.Close()
+
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			var opts []socks5.Option
+			upstream := &url.URL{Scheme: "socks5", Host: listener.Addr().String()}
+			if authenticated {
+				opts = append(opts, socks5.WithCredential(socks5.StaticCredentials{"user": "p@ss:word"}))
+				upstream.User = url.UserPassword("user", "p@ss:word")
+			}
+			go func() {
+				_ = socks5.NewServer(opts...).Serve(listener)
+			}()
+
+			rb, err := rbtransport.NewWithOptions(1, upstream.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &Proxy{
+				options:  &Options{UpstreamSOCKS5Proxies: []string{upstream.String()}},
+				rbSOCKS5: rb,
+			}
+			rt, err := p.getRoundTripper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := rt.(*http.Transport)
+			defer transport.CloseIdleConnections()
+			client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+			resp, err := client.Get(target.URL)
+			if err != nil {
+				t.Fatalf("HTTP request through SOCKS5 upstream: %v", err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != "through socks5" {
+				t.Errorf("body = %q", body)
+			}
+		})
 	}
 }
