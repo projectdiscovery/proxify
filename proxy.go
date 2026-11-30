@@ -124,6 +124,16 @@ func NewProxy(options *Options) (*Proxy, error) {
 	fastdialerOptions.Deny = options.Deny
 	fastdialerOptions.Allow = options.Allow
 	if options.ListenDNSAddr != "" {
+		host, port, err := net.SplitHostPort(options.ListenDNSAddr)
+		if err != nil {
+			return nil, err
+		}
+		switch host {
+		case "", "0.0.0.0":
+			host = "127.0.0.1"
+		case "::":
+			host = "::1"
+		}
 		dnsMapping := make(map[string]*tinydns.DnsRecord)
 		for _, record := range strings.Split(options.DNSMapping, ",") {
 			data := strings.Split(record, ":")
@@ -132,7 +142,6 @@ func NewProxy(options *Options) (*Proxy, error) {
 			}
 			dnsMapping[data[0]] = &tinydns.DnsRecord{A: []string{data[1]}}
 		}
-		var err error
 		tDNS, err = tinydns.New(&tinydns.Options{
 			ListenAddress:   options.ListenDNSAddr,
 			Net:             "udp",
@@ -142,7 +151,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		if err != nil {
 			return nil, err
 		}
-		fastdialerOptions.BaseResolvers = []string{"127.0.0.1" + options.ListenDNSAddr}
+		fastdialerOptions.BaseResolvers = []string{net.JoinHostPort(host, port)}
 	}
 
 	if len(options.UpstreamHTTPProxies) > 0 {
