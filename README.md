@@ -168,7 +168,7 @@ In Json Lines format each Http Request/Response pair is stored as json object in
 
 **Yaml MultiDoc**:
 
-In the YAML MultiDoc format, each HTTP request and response pair is encapsulated as a separate document.All Documents in output yaml file are seperated  by `---` to allow stream parsing and consumption.
+In the YAML MultiDoc format, each HTTP request and response pair is encapsulated as a separate document.All Documents in output yaml file are separated by `---` to allow stream parsing and consumption.
 
 ```console
 proxify -output-format yaml

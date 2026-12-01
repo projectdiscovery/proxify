@@ -222,7 +222,7 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	ctx := martian.NewContext(req)
 	// disable upgrading http connections to https by default
 	ctx.Session().MarkInsecure()
-	// setup passthrought and hijack here
+	// setup passthrough and hijack here
 	userData := types.UserData{
 		ID:   ctx.ID(),
 		Host: req.Host,
@@ -286,6 +286,9 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		userData = &types.UserData{}
 	}
 	userData.HasResponse = true
+	// The client side speaks HTTP/1.x even when upstream answered over HTTP/2.
+	// Deferred so the logs keep the protocol the server actually used.
+	defer matchClientProto(resp)
 
 	// if content-length is zero and remove header
 	if resp.ContentLength == 0 {
@@ -331,6 +334,15 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		resp.Close = true
 	}
 	return nil
+}
+
+func matchClientProto(resp *http.Response) {
+	if resp.ProtoMajor < 2 || resp.Request == nil {
+		return
+	}
+	resp.Proto = resp.Request.Proto
+	resp.ProtoMajor = resp.Request.ProtoMajor
+	resp.ProtoMinor = resp.Request.ProtoMinor
 }
 
 // MatchReplaceRequest strings or regex
@@ -511,6 +523,7 @@ func (p *Proxy) setupHTTPProxy() error {
 // getRoundTripper returns RoundTripper configured with options
 func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	roundtrip := &http.Transport{
+		ForceAttemptHTTP2:   true,
 		MaxIdleConnsPerHost: -1,
 		MaxIdleConns:        0,
 		MaxConnsPerHost:     0,
@@ -523,7 +536,7 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	if len(p.options.UpstreamHTTPProxies) > 0 {
 		roundtrip = &http.Transport{Proxy: func(req *http.Request) (*url.URL, error) {
 			return url.Parse(p.rbHTTP.Next())
-		}, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		}, ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	if len(p.options.UpstreamSOCKS5Proxies) > 0 {
 		// for each socks5 proxy create a dialer
@@ -542,7 +555,7 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 				return cd.DialContext(ctx, network, addr)
 			}
 			return socks5Dialer.Dial(network, addr)
-		}, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		}, ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	return roundtrip, nil
 }
