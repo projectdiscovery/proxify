@@ -158,7 +158,7 @@ func TestHTTPProxyDialerCredentials(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
 				_ = rw.Flush()
 			}))
