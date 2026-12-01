@@ -34,7 +34,6 @@ import (
 	"github.com/projectdiscovery/tinydns"
 	"github.com/projectdiscovery/utils/errkit"
 	readerUtil "github.com/projectdiscovery/utils/reader"
-	sliceutil "github.com/projectdiscovery/utils/slice"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	"github.com/things-go/go-socks5"
 	"golang.org/x/net/proxy"
@@ -222,7 +221,7 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	ctx := martian.NewContext(req)
 	// disable upgrading http connections to https by default
 	ctx.Session().MarkInsecure()
-	// setup passthrought and hijack here
+	// setup passthrough and hijack here
 	userData := types.UserData{
 		ID:   ctx.ID(),
 		Host: req.Host,
@@ -259,16 +258,8 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	if len(p.options.RequestMatchReplaceDSL) != 0 {
 		_ = p.MatchReplaceRequest(req)
 	}
-	p.removeBrEncoding(req)
 	_ = p.logger.LogRequest(req, userData)
 	return nil
-}
-
-func (*Proxy) removeBrEncoding(req *http.Request) {
-	encodings := strings.Split(strings.ReplaceAll(req.Header.Get("Accept-Encoding"), " ", ""), ",")
-	encodings = sliceutil.PruneEqual(encodings, "br")
-	req.Header.Set("Accept-Encoding", strings.Join(encodings, ", "))
-
 }
 
 // ModifyResponse
