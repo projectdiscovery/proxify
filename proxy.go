@@ -34,7 +34,6 @@ import (
 	"github.com/projectdiscovery/tinydns"
 	"github.com/projectdiscovery/utils/errkit"
 	readerUtil "github.com/projectdiscovery/utils/reader"
-	sliceutil "github.com/projectdiscovery/utils/slice"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	"github.com/things-go/go-socks5"
 	"golang.org/x/net/proxy"
@@ -71,6 +70,7 @@ type Options struct {
 	Deny                        []string
 	Allow                       []string
 	PassThrough                 []string
+	Inspect                     []string
 	UpstreamProxyRequestsNumber int
 	Elastic                     *elastic.Options
 	Kafka                       *kafka.Options
@@ -222,7 +222,7 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	ctx := martian.NewContext(req)
 	// disable upgrading http connections to https by default
 	ctx.Session().MarkInsecure()
-	// setup passthrought and hijack here
+	// setup passthrough and hijack here
 	userData := types.UserData{
 		ID:   ctx.ID(),
 		Host: req.Host,
@@ -259,16 +259,8 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	if len(p.options.RequestMatchReplaceDSL) != 0 {
 		_ = p.MatchReplaceRequest(req)
 	}
-	p.removeBrEncoding(req)
 	_ = p.logger.LogRequest(req, userData)
 	return nil
-}
-
-func (*Proxy) removeBrEncoding(req *http.Request) {
-	encodings := strings.Split(strings.ReplaceAll(req.Header.Get("Accept-Encoding"), " ", ""), ",")
-	encodings = sliceutil.PruneEqual(encodings, "br")
-	req.Header.Set("Accept-Encoding", strings.Join(encodings, ", "))
-
 }
 
 // ModifyResponse
@@ -364,6 +356,7 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 
 	// override original properties
 	req.Method = requestNew.Method
+	req.Host = requestNew.Host
 	req.Header = requestNew.Header
 	req.Body = requestNew.Body
 	req.ContentLength = requestNew.ContentLength
@@ -405,6 +398,8 @@ func (p *Proxy) MatchReplaceResponse(resp *http.Response) error {
 
 	// closes old body to allow memory reuse
 	_ = resp.Body.Close()
+	resp.Status = responseNew.Status
+	resp.StatusCode = responseNew.StatusCode
 	resp.Header = responseNew.Header
 	resp.Body, err = readerUtil.NewReusableReadCloser(responseNew.Body)
 	if err != nil {
@@ -434,10 +429,7 @@ func (p *Proxy) Run() error {
 
 	// http proxy
 	if p.httpProxy != nil {
-		p.httpProxy.TLSPassthroughFunc = func(req *http.Request) bool {
-			// Skip MITM for hosts that are in pass-through list
-			return util.MatchAnyRegex(p.options.PassThrough, req.Host)
-		}
+		p.httpProxy.TLSPassthroughFunc = p.skipMITM
 
 		p.httpProxy.SetRequestModifier(p)
 		p.httpProxy.SetResponseModifier(p)
@@ -482,6 +474,14 @@ func (p *Proxy) Run() error {
 
 	wg.Wait()
 	return nil
+}
+
+// skipMITM reports whether a CONNECT tunnel should be relayed without interception.
+func (p *Proxy) skipMITM(req *http.Request) bool {
+	if len(p.options.Inspect) > 0 {
+		return !util.MatchAnyRegex(p.options.Inspect, req.Host)
+	}
+	return util.MatchAnyRegex(p.options.PassThrough, req.Host)
 }
 
 func (p *Proxy) Stop() {
