@@ -108,6 +108,7 @@ CONFIGURATION:
    -a, -allow string[]         Allowed list of IP/CIDR's to be proxied
    -d, -deny string[]          Denied list of IP/CIDR's to be proxied
    -pt, -passthrough string[]  List of passthrough domains
+   -inspect string[]           List of domains to intercept, all others pass through
 
 DEBUG:
    -nc, -no-color      No Color
@@ -168,7 +169,7 @@ In Json Lines format each Http Request/Response pair is stored as json object in
 
 **Yaml MultiDoc**:
 
-In the YAML MultiDoc format, each HTTP request and response pair is encapsulated as a separate document.All Documents in output yaml file are seperated  by `---` to allow stream parsing and consumption.
+In the YAML MultiDoc format, each HTTP request and response pair is encapsulated as a separate document.All Documents in output yaml file are separated by `---` to allow stream parsing and consumption.
 
 ```console
 proxify -output-format yaml

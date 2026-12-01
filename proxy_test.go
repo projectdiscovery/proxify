@@ -251,3 +251,28 @@ func TestProxyForwardsPOSTBodyWithHAR(t *testing.T) {
 		t.Fatalf("HAR missing request body: %s", data)
 	}
 }
+
+func TestSkipMITM(t *testing.T) {
+	tests := []struct {
+		name    string
+		options Options
+		host    string
+		want    bool
+	}{
+		{"default intercepts", Options{}, "example.com:443", false},
+		{"passthrough match", Options{PassThrough: []string{`example\.com`}}, "example.com:443", true},
+		{"passthrough miss", Options{PassThrough: []string{`example\.com`}}, "other.test:443", false},
+		{"inspect match", Options{Inspect: []string{`example\.com`}}, "api.example.com:443", false},
+		{"inspect miss", Options{Inspect: []string{`example\.com`}}, "other.test:443", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Proxy{options: &tt.options}
+			req := httptest.NewRequest(http.MethodConnect, "http://"+tt.host, nil)
+			req.Host = tt.host
+			if got := p.skipMITM(req); got != tt.want {
+				t.Errorf("skipMITM(%q) = %v, want %v", tt.host, got, tt.want)
+			}
+		})
+	}
+}
