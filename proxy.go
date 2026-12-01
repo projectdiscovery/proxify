@@ -70,6 +70,7 @@ type Options struct {
 	Deny                        []string
 	Allow                       []string
 	PassThrough                 []string
+	Inspect                     []string
 	UpstreamProxyRequestsNumber int
 	Elastic                     *elastic.Options
 	Kafka                       *kafka.Options
@@ -428,10 +429,7 @@ func (p *Proxy) Run() error {
 
 	// http proxy
 	if p.httpProxy != nil {
-		p.httpProxy.TLSPassthroughFunc = func(req *http.Request) bool {
-			// Skip MITM for hosts that are in pass-through list
-			return util.MatchAnyRegex(p.options.PassThrough, req.Host)
-		}
+		p.httpProxy.TLSPassthroughFunc = p.skipMITM
 
 		p.httpProxy.SetRequestModifier(p)
 		p.httpProxy.SetResponseModifier(p)
@@ -476,6 +474,14 @@ func (p *Proxy) Run() error {
 
 	wg.Wait()
 	return nil
+}
+
+// skipMITM reports whether a CONNECT tunnel should be relayed without interception.
+func (p *Proxy) skipMITM(req *http.Request) bool {
+	if len(p.options.Inspect) > 0 {
+		return !util.MatchAnyRegex(p.options.Inspect, req.Host)
+	}
+	return util.MatchAnyRegex(p.options.PassThrough, req.Host)
 }
 
 func (p *Proxy) Stop() {
