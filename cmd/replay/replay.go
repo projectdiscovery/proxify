@@ -6,15 +6,17 @@ import (
 	"flag"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/elazarl/goproxy"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/martian/v3"
+	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/tinydns"
 )
 
@@ -30,16 +32,23 @@ type Options struct {
 	HTTPBurpAddress          string
 	HTTPProxyListenerAddress string
 	OutputFolder             string
+	ConfigDir                string
 }
 
 func main() {
 	options := &Options{}
+	homeDir, _ := os.UserHomeDir()
 	flag.StringVar(&options.OutputFolder, "output", "db/", "Output Folder")
 	flag.StringVar(&options.HTTPListenerAddress, "http-addr", ":80", "HTTP Server Listen Address")
 	flag.StringVar(&options.HTTPBurpAddress, "burp-addr", "http://127.0.0.1:8080", "Burp HTTP Address")
 	flag.StringVar(&options.DNSListenerAddress, "dns-addr", ":10000", "DNS UDP Server Listen Address")
 	flag.StringVar(&options.HTTPProxyListenerAddress, "proxy-addr", ":8081", "HTTP Proxy Server Listen Address")
+	flag.StringVar(&options.ConfigDir, "config-directory", filepath.Join(homeDir, ".config", "proxify"), "Directory holding the proxify CA")
 	flag.Parse()
+
+	if err := certs.LoadCerts(options.ConfigDir); err != nil {
+		gologger.Fatal().Msgf("%s\n", err)
+	}
 
 	dialerOpts := fastdialer.DefaultOptions
 	dialerOpts.MaxRetries = 1
@@ -50,13 +59,15 @@ func main() {
 	}
 
 	responses = make(map[string]*http.Response)
-	httpproxy := goproxy.NewProxyHttpServer()
-	httpproxy.Verbose = true
-	httpproxy.Tr.DialContext = dialer.Dial
-	httpproxy.OnRequest().HandleConnect(goproxy.AlwaysMitm)
-	// httpproxy.OnRequest().DoFunc(OnRequest)
+	httpproxy := martian.NewProxy()
+	httpproxy.SetDialContext(dialer.Dial)
+	httpproxy.SetMITM(certs.GetMitMConfig())
+	proxyListener, err := net.Listen("tcp", options.HTTPProxyListenerAddress)
+	if err != nil {
+		gologger.Fatal().Msgf("Could not listen on proxy address: %s\n", err)
+	}
 	go func() {
-		if err := http.ListenAndServe(options.HTTPProxyListenerAddress, httpproxy); err != nil {
+		if err := httpproxy.Serve(proxyListener); err != nil {
 			gologger.Fatal().Msgf("Could not serve proxy: %s\n", err)
 		}
 	}()

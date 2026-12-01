@@ -222,7 +222,7 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	ctx := martian.NewContext(req)
 	// disable upgrading http connections to https by default
 	ctx.Session().MarkInsecure()
-	// setup passthrought and hijack here
+	// setup passthrough and hijack here
 	userData := types.UserData{
 		ID:   ctx.ID(),
 		Host: req.Host,
