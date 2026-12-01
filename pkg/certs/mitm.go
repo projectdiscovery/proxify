@@ -73,13 +73,13 @@ func generateCertificate(certFile, keyFile string) error {
 	var err error
 	cert, pkey, err = mitm.NewAuthority("Proxify CA", organization, time.Duration(24*365)*time.Hour)
 	if err != nil {
-		gologger.Fatal().Msgf("failed to generate CA Certificate")
+		return fmt.Errorf("failed to generate CA Certificate: %w", err)
 	}
 	if err = SaveCAToFile(certFile); err != nil {
-		gologger.Fatal().Msgf("failed to save certFile to disk got %v", err)
+		return fmt.Errorf("failed to save certFile to disk: %w", err)
 	}
 	if err := SaveKeyToFile(keyFile); err != nil {
-		gologger.Fatal().Msgf("failed to write private key to file got %v", err)
+		return fmt.Errorf("failed to write private key to file: %w", err)
 	}
 	return nil
 }
