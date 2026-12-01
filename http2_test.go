@@ -54,6 +54,10 @@ func TestRoundTripperNegotiatesHTTP2(t *testing.T) {
 
 func TestProxyServesHTTP2UpstreamToHTTP1Client(t *testing.T) {
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stream" {
+			// flushing before the body is complete leaves the h2 response without a Content-Length
+			w.(http.Flusher).Flush()
+		}
 		_, _ = io.WriteString(w, r.Proto)
 	}))
 	upstream.EnableHTTP2 = true
@@ -97,20 +101,23 @@ func TestProxyServesHTTP2UpstreamToHTTP1Client(t *testing.T) {
 	}
 	defer clientTransport.CloseIdleConnections()
 	client := &http.Client{Transport: clientTransport, Timeout: 5 * time.Second}
-	resp, err := client.Get(upstream.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.Proto != "HTTP/1.1" {
-		t.Errorf("client response proto = %q, want HTTP/1.1", resp.Proto)
-	}
-	if string(body) != "HTTP/2.0" {
-		t.Errorf("upstream saw %q, want HTTP/2.0", body)
+	// the streamed response comes first so the next request checks the connection is still usable
+	for _, path := range []string{"/stream", "/"} {
+		resp, err := client.Get(upstream.URL + path)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if resp.Proto != "HTTP/1.1" {
+			t.Errorf("%s: client response proto = %q, want HTTP/1.1", path, resp.Proto)
+		}
+		if string(body) != "HTTP/2.0" {
+			t.Errorf("%s: upstream saw %q, want HTTP/2.0", path, body)
+		}
 	}
 
 	l.Close()

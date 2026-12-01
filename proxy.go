@@ -343,6 +343,10 @@ func matchClientProto(resp *http.Response) {
 	resp.Proto = resp.Request.Proto
 	resp.ProtoMajor = resp.Request.ProtoMajor
 	resp.ProtoMinor = resp.Request.ProtoMinor
+	// h2 responses without a Content-Length have no framing in HTTP/1.1, so stream them chunked
+	if resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.Request.ProtoAtLeast(1, 1) {
+		resp.TransferEncoding = []string{"chunked"}
+	}
 }
 
 // MatchReplaceRequest strings or regex
