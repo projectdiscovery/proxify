@@ -222,7 +222,9 @@ func (l *Logger) AsyncWrite() {
 // Close logger instance
 func (l *Logger) Close() {
 	if l.sWriter != nil {
-		_ = l.sWriter.Close()
+		if err := l.sWriter.Close(); err != nil {
+			gologger.Warning().Msgf("Error while closing structured log writer: %s", err)
+		}
 	}
 	close(l.asyncqueue)
 }

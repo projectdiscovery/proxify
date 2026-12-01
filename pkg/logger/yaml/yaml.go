@@ -33,11 +33,14 @@ func (y *YamlMultiDocWriter) Write(data *types.HTTPRequestResponseLog) error {
 
 // Close closes the file writer.
 func (y *YamlMultiDocWriter) Close() error {
+	var err error
 	if y.enc != nil {
-		_ = y.enc.Close()
+		err = y.enc.Close()
 	}
 	if y.f != nil {
-		_ = y.f.Close()
+		if ferr := y.f.Close(); err == nil {
+			err = ferr
+		}
 	}
-	return nil
+	return err
 }
