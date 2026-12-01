@@ -245,7 +245,8 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 		if err != nil {
 			gologger.Warning().Msgf("Could not evaluate request dsl: %s\n", err)
 		}
-		boolSlice = append(boolSlice, err == nil && v.(bool))
+		matched, _ := v.(bool)
+		boolSlice = append(boolSlice, err == nil && matched)
 	}
 	// evaluate bool array to get match status
 	if len(boolSlice) > 0 {
@@ -304,7 +305,8 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		if err != nil {
 			gologger.Warning().Msgf("Could not evaluate response dsl: %s\n", err)
 		}
-		boolSlice = append(boolSlice, err == nil && v.(bool))
+		matched, _ := v.(bool)
+		boolSlice = append(boolSlice, err == nil && matched)
 	}
 	if len(boolSlice) > 0 {
 		tmp := util.EvalBoolSlice(boolSlice)
