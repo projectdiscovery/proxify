@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/martian/v3"
 	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/tinydns"
+	permissionutil "github.com/projectdiscovery/utils/permission"
 )
 
 var (
@@ -46,7 +47,7 @@ func main() {
 	flag.StringVar(&options.ConfigDir, "config-directory", filepath.Join(homeDir, ".config", "proxify"), "Directory holding the proxify CA")
 	flag.Parse()
 
-	if err := certs.LoadCerts(options.ConfigDir); err != nil {
+	if err := loadCA(options.ConfigDir); err != nil {
 		gologger.Fatal().Msgf("%s\n", err)
 	}
 
@@ -124,6 +125,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// loadCA loads the proxify CA from configDir, creating the folder if needed
+func loadCA(configDir string) error {
+	_ = os.MkdirAll(configDir, permissionutil.ConfigFolderPermission)
+	return certs.LoadCerts(configDir)
 }
 
 func visit() filepath.WalkFunc {
