@@ -365,6 +365,7 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 
 	// override original properties
 	req.Method = requestNew.Method
+	req.Host = requestNew.Host
 	req.Header = requestNew.Header
 	req.Body = requestNew.Body
 	req.ContentLength = requestNew.ContentLength
@@ -406,6 +407,8 @@ func (p *Proxy) MatchReplaceResponse(resp *http.Response) error {
 
 	// closes old body to allow memory reuse
 	_ = resp.Body.Close()
+	resp.Status = responseNew.Status
+	resp.StatusCode = responseNew.StatusCode
 	resp.Header = responseNew.Header
 	resp.Body, err = readerUtil.NewReusableReadCloser(responseNew.Body)
 	if err != nil {
