@@ -238,9 +238,15 @@ func (p *SocketConn) pipe(src, dst io.ReadWriter) {
 				// In case of error use the original value
 				if err != nil {
 					log.Printf("%s\n", err)
-				} else {
-					// otherwise replace it
-					b = newB.([]byte)
+					continue
+				}
+				switch replaced := newB.(type) {
+				case []byte:
+					b = replaced
+				case string:
+					b = []byte(replaced)
+				default:
+					log.Printf("ignoring match-replace result of unexpected type %T\n", newB)
 				}
 			}
 
@@ -257,9 +263,15 @@ func (p *SocketConn) pipe(src, dst io.ReadWriter) {
 				// In case of error use the original value
 				if err != nil {
 					log.Printf("%s\n", err)
-				} else {
-					// otherwise replace it
-					b = newB.([]byte)
+					continue
+				}
+				switch replaced := newB.(type) {
+				case []byte:
+					b = replaced
+				case string:
+					b = []byte(replaced)
+				default:
+					log.Printf("ignoring match-replace result of unexpected type %T\n", newB)
 				}
 			}
 
