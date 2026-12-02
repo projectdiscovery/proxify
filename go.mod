@@ -9,6 +9,7 @@ require (
 	github.com/elazarl/goproxy v0.0.0-20230731152917-f99041a5c027
 	github.com/goccy/go-yaml v1.11.3
 	github.com/haxii/fastproxy v0.5.37
+	github.com/miekg/dns v1.1.72
 	github.com/pkg/errors v0.9.1
 	github.com/projectdiscovery/dsl v0.9.5
 	github.com/projectdiscovery/fastdialer v0.6.5
@@ -103,7 +104,6 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/mattn/go-runewidth v0.0.16 // indirect
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
-	github.com/miekg/dns v1.1.72 // indirect
 	github.com/minio/selfupdate v0.6.1-0.20230907112617-f11e74f84ca7 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect
