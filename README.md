@@ -108,6 +108,7 @@ CONFIGURATION:
    -a, -allow string[]         Allowed list of IP/CIDR's to be proxied
    -d, -deny string[]          Denied list of IP/CIDR's to be proxied
    -pt, -passthrough string[]  List of passthrough domains
+   -auth string                username:password required to use the HTTP and SOCKS5 listeners
    -inspect string[]           List of domains to intercept, all others pass through
 
 DEBUG:
@@ -219,6 +220,16 @@ proxify -dns-addr ":53" -dns-mapping "www.google.it:192.168.1.1" -dns-resolver "
 ```
 
 This feature is used for example by the `replay` utility to hijack the connections and simulate responses. It may be useful during internal assessments with private dns servers. Using `*` as domain name matches all dns requests.
+
+### Require authentication
+
+Listening on a public address makes proxify usable by anyone who can reach it. Require credentials on both listeners with `-auth`:
+
+```shell
+proxify -ha 0.0.0.0:8888 -sa 0.0.0.0:10080 -auth user:pass
+```
+
+Clients send the credentials as proxy authentication, for example `curl -x http://host:8888 --proxy-user user:pass`. Proxify warns when a listener is reachable from other hosts without `-auth`.
 
 ### Match/Filter traffic with DSL
 

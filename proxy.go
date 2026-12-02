@@ -69,6 +69,7 @@ type Options struct {
 	Allow                       []string
 	PassThrough                 []string
 	Inspect                     []string
+	Auth                        string
 	UpstreamProxyRequestsNumber int
 	Elastic                     *elastic.Options
 	Kafka                       *kafka.Options
@@ -87,9 +88,16 @@ type Proxy struct {
 	rbSOCKS5     *rbtransport.RoundTransport
 	proxifyMux   *http.ServeMux // serve banner page and static files
 	listenAddr   string
+	auth         *credentials
 }
 
 func NewProxy(options *Options) (*Proxy, error) {
+	auth, err := parseCredentials(options.Auth)
+	if err != nil {
+		return nil, err
+	}
+	warnIfExposed(options.ListenAddrHTTP, auth)
+	warnIfExposed(options.ListenAddrSOCKS5, auth)
 
 	switch options.Verbosity {
 	case types.VerbositySilent:
@@ -190,6 +198,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		rbHTTP:     rbHTTP,
 		rbSOCKS5:   rbSOCKS5,
 		proxifyMux: pMux,
+		auth:       auth,
 	}
 
 	if err := proxy.setupHTTPProxy(); err != nil {
@@ -198,16 +207,14 @@ func NewProxy(options *Options) (*Proxy, error) {
 
 	var socks5Proxy *socks5.Server
 	if options.ListenAddrSOCKS5 != "" {
+		socksOptions := []socks5.Option{socks5.WithDial(proxy.httpTunnelDialer)}
 		if options.Verbosity <= types.VerbositySilent {
-			socks5Proxy = socks5.NewServer(
-				socks5.WithLogger(socks5.NewLogger(log.New(io.Discard, "", log.Ltime|log.Lshortfile))),
-				socks5.WithDial(proxy.httpTunnelDialer),
-			)
-		} else {
-			socks5Proxy = socks5.NewServer(
-				socks5.WithDial(proxy.httpTunnelDialer),
-			)
+			socksOptions = append(socksOptions, socks5.WithLogger(socks5.NewLogger(log.New(io.Discard, "", log.Ltime|log.Lshortfile))))
 		}
+		if auth != nil {
+			socksOptions = append(socksOptions, socks5.WithCredential(socks5.StaticCredentials{auth.user: auth.pass}))
+		}
+		socks5Proxy = socks5.NewServer(socksOptions...)
 	}
 
 	proxy.socks5Proxy = socks5Proxy
@@ -224,6 +231,13 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	userData := types.UserData{
 		ID:   ctx.ID(),
 		Host: req.Host,
+	}
+
+	if !p.authorize(req, ctx) {
+		return p.rejectUnauthorized(ctx)
+	}
+	if p.auth != nil {
+		stripProxyHeaders(req.Header)
 	}
 
 	if stringsutil.EqualFoldAny(req.Host, "proxify", "proxify:443", "proxify:80", p.listenAddr) {
@@ -471,7 +485,7 @@ func (p *Proxy) Run() error {
 			if err != nil {
 				return err
 			}
-			p.socks5Tunnel, err = superproxy.NewSuperProxy(httpProxyIP, uint16(httpProxyPortUint), superproxy.ProxyTypeHTTP, "", "", "")
+			p.socks5Tunnel, err = superproxy.NewSuperProxy(httpProxyIP, uint16(httpProxyPortUint), superproxy.ProxyTypeHTTP, p.authUser(), p.authPass(), "")
 			if err != nil {
 				return err
 			}
@@ -506,7 +520,7 @@ func (p *Proxy) Stop() {
 func (p *Proxy) setupHTTPProxy() error {
 	hp := martian.NewProxy()
 	hp.Miscellaneous.SetH1ConnectionHeader = true
-	hp.Miscellaneous.StripProxyHeaders = true
+	hp.Miscellaneous.StripProxyHeaders = p.auth == nil
 	hp.Miscellaneous.IgnoreWebSocketError = true
 	rt, err := p.getRoundTripper()
 	if err != nil {
