@@ -1,8 +1,12 @@
 package proxify
 
 import (
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -123,6 +127,52 @@ func TestToStringSlice(t *testing.T) {
 			if actual := toStringSlice(test.urls); !reflect.DeepEqual(actual, test.expected) {
 				t.Errorf("toStringSlice() actual = %v, expected = %v", actual, test.expected)
 			}
+		})
+	}
+}
+
+func TestHTTPProxyDialerCredentials(t *testing.T) {
+	for _, credentials := range []struct {
+		name string
+		user *url.Userinfo
+		want string
+	}{
+		{"plain", url.UserPassword("user", "pass"), "user:pass"},
+		{"escaped password", url.UserPassword("user", "p@ss:word/%"), "user:p@ss:word/%"},
+		{"escaped username", url.UserPassword("user@example.com", "pass"), "user@example.com:pass"},
+		{"username only", url.User("user"), "user:"},
+	} {
+		t.Run(credentials.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				want := "Basic " + base64.StdEncoding.EncodeToString([]byte(credentials.want))
+				if got := r.Header.Get("Proxy-Authorization"); got != want {
+					t.Errorf("Proxy-Authorization = %q, want %q", got, want)
+					w.WriteHeader(http.StatusProxyAuthRequired)
+					return
+				}
+				if r.Method != http.MethodConnect {
+					t.Errorf("method = %s, want CONNECT", r.Method)
+				}
+				conn, rw, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+				_ = rw.Flush()
+			}))
+			defer server.Close()
+			proxyURL := &url.URL{Scheme: "http", Host: strings.TrimPrefix(server.URL, "http://"), User: credentials.user}
+			dialer, err := newHTTPProxyRoundRobinDialer([]string{proxyURL.String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := dialer.Dial("tcp", "example.com:443")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.Close()
 		})
 	}
 }

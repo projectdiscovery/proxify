@@ -299,3 +299,68 @@ func TestProxyDNSMapping(t *testing.T) {
 		})
 	}
 }
+
+func TestMatchReplaceRequestUpdatesHost(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://old.example.test/path", nil)
+	p := &Proxy{options: &Options{RequestMatchReplaceDSL: []string{`replace(request, 'old.example.test', 'new.example.test')`}}}
+	if err := p.MatchReplaceRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Host != "new.example.test" {
+		t.Errorf("Host = %q, want new.example.test", req.Host)
+	}
+	var wire strings.Builder
+	if err := req.Write(&wire); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(wire.String(), "Host: new.example.test\r\n") {
+		t.Errorf("serialized request still has the old Host: %s", wire.String())
+	}
+}
+
+func TestMatchReplaceResponseUpdatesStatus(t *testing.T) {
+	resp := &http.Response{
+		Status: "200 OK", StatusCode: http.StatusOK,
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header: make(http.Header), Body: io.NopCloser(strings.NewReader("body")), ContentLength: 4,
+	}
+	p := &Proxy{options: &Options{ResponseMatchReplaceDSL: []string{`replace(response, '200 OK', '403 Forbidden')`}}}
+	if err := p.MatchReplaceResponse(resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden || resp.Status != "403 Forbidden" {
+		t.Errorf("status = %d %q, want 403 Forbidden", resp.StatusCode, resp.Status)
+	}
+	var wire strings.Builder
+	if err := resp.Write(&wire); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(wire.String(), "HTTP/1.1 403 Forbidden\r\n") {
+		t.Errorf("serialized response still has the old status: %s", wire.String())
+	}
+}
+
+func TestSkipMITM(t *testing.T) {
+	tests := []struct {
+		name    string
+		options Options
+		host    string
+		want    bool
+	}{
+		{"default intercepts", Options{}, "example.com:443", false},
+		{"passthrough match", Options{PassThrough: []string{`example\.com`}}, "example.com:443", true},
+		{"passthrough miss", Options{PassThrough: []string{`example\.com`}}, "other.test:443", false},
+		{"inspect match", Options{Inspect: []string{`example\.com`}}, "api.example.com:443", false},
+		{"inspect miss", Options{Inspect: []string{`example\.com`}}, "other.test:443", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Proxy{options: &tt.options}
+			req := httptest.NewRequest(http.MethodConnect, "http://"+tt.host, nil)
+			req.Host = tt.host
+			if got := p.skipMITM(req); got != tt.want {
+				t.Errorf("skipMITM(%q) = %v, want %v", tt.host, got, tt.want)
+			}
+		})
+	}
+}

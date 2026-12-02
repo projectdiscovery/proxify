@@ -31,7 +31,9 @@ func (d *httpProxyDialer) Dial(_, addr string) (net.Conn, error) {
 		Header: make(http.Header),
 	}
 	if d.proxyURL.User != nil {
-		encodedUserinfo := base64.StdEncoding.EncodeToString([]byte(d.proxyURL.User.String()))
+		password, _ := d.proxyURL.User.Password()
+		userinfo := d.proxyURL.User.Username() + ":" + password
+		encodedUserinfo := base64.StdEncoding.EncodeToString([]byte(userinfo))
 		connectReq.Header.Set("Proxy-Authorization", "Basic "+encodedUserinfo)
 	}
 
