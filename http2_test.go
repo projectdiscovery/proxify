@@ -13,14 +13,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/martian/v3"
 	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/proxify/pkg/logger"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
-	rbtransport "github.com/projectdiscovery/roundrobin/transport"
+	"github.com/things-go/go-socks5"
 )
+
+func newTestDialer(t *testing.T, configure func(*fastdialer.Options)) *fastdialer.Dialer {
+	t.Helper()
+	opts := fastdialer.DefaultOptions
+	opts.EnableFallback = true
+	if configure != nil {
+		configure(&opts)
+	}
+	dialer, err := fastdialer.NewDialer(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dialer.Close)
+	return dialer
+}
 
 func TestRoundTripperNegotiatesHTTP2(t *testing.T) {
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +46,7 @@ func TestRoundTripperNegotiatesHTTP2(t *testing.T) {
 	upstream.StartTLS()
 	defer upstream.Close()
 
-	p := &Proxy{options: &Options{}}
+	p := &Proxy{options: &Options{}, Dialer: newTestDialer(t, nil)}
 	rt, err := p.getRoundTripper()
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +86,7 @@ func TestProxyServesHTTP2UpstreamToHTTP1Client(t *testing.T) {
 	}
 	outPath := filepath.Join(t.TempDir(), "out.jsonl")
 	l := logger.NewLogger(&logger.OptionsLogger{Elastic: &elastic.Options{}, Kafka: &kafka.Options{}, Verbosity: types.VerbositySilent, OutputFile: outPath, OutputFormat: "jsonl"})
-	p := &Proxy{options: &Options{}, logger: l}
+	p := &Proxy{options: &Options{}, logger: l, Dialer: newTestDialer(t, nil)}
 	rt, err := p.getRoundTripper()
 	if err != nil {
 		t.Fatal(err)
@@ -162,13 +178,28 @@ func TestRoundTripperSendsHopByHopHeadersOverHTTP1(t *testing.T) {
 	}))
 	defer forward.Close()
 
-	rbHTTP, err := rbtransport.New(forward.URL)
+	httpProxyDialer, err := newHTTPProxyRoundRobinDialer([]string{forward.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	socksListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = socksListener.Close() }()
+	go func() { _ = socks5.NewServer().Serve(socksListener) }()
+	socksDialer, err := newSOCKS5ProxyRoundRobinDialer([]string{"socks5://" + socksListener.Addr().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxies := map[string]*Proxy{
-		"direct":         {options: &Options{}},
-		"upstream proxy": {options: &Options{UpstreamHTTPProxies: []string{forward.URL}}, rbHTTP: rbHTTP},
+		"direct": {options: &Options{}, Dialer: newTestDialer(t, nil)},
+		"upstream http proxy": {options: &Options{}, Dialer: newTestDialer(t, func(o *fastdialer.Options) {
+			o.ProxyDialer = &httpProxyDialer
+		})},
+		"upstream socks5 proxy": {options: &Options{}, Dialer: newTestDialer(t, func(o *fastdialer.Options) {
+			o.ProxyDialer = &socksDialer
+		})},
 	}
 	cases := []struct {
 		name   string
@@ -206,6 +237,39 @@ func TestRoundTripperSendsHopByHopHeadersOverHTTP1(t *testing.T) {
 			if resp.StatusCode != http.StatusOK || string(body) != tc.want {
 				t.Errorf("%s/%s: got %d %q, want 200 %q", pname, tc.name, resp.StatusCode, body, tc.want)
 			}
+		}
+	}
+}
+
+func TestRoundTripperDialsThroughProxyDialer(t *testing.T) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Proto)
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	p := &Proxy{options: &Options{}, Dialer: newTestDialer(t, func(o *fastdialer.Options) {
+		o.Deny = []string{"127.0.0.1"}
+	})}
+	rt, err := p.getRoundTripper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the plain request goes over the h2 transport, the upgrade one over the h1 transport
+	for name, header := range map[string]http.Header{
+		"h2": {},
+		"h1": {"Connection": {"Upgrade"}, "Upgrade": {"foo"}},
+	} {
+		req, err := http.NewRequest(http.MethodGet, upstream.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = header
+		resp, err := rt.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Errorf("%s: denied address was dialed", name)
 		}
 	}
 }

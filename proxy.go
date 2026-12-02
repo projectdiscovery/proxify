@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -36,7 +35,6 @@ import (
 	readerUtil "github.com/projectdiscovery/utils/reader"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	"github.com/things-go/go-socks5"
-	"golang.org/x/net/proxy"
 )
 
 type OnRequestFunc func(req *http.Request, ctx *martian.Context) error
@@ -526,7 +524,12 @@ func (p *Proxy) setupHTTPProxy() error {
 
 // getRoundTripper returns RoundTripper configured with options
 func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
+	// martian only installs its dialer on a bare *http.Transport, so the dialer is set here;
+	// it applies allow/deny rules, custom DNS and upstream proxy chaining
 	roundtrip := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return p.Dialer.Dial(ctx, network, addr)
+		},
 		ForceAttemptHTTP2:   true,
 		MaxIdleConnsPerHost: -1,
 		MaxIdleConns:        0,
@@ -535,31 +538,6 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 			MinVersion:         tls.VersionTLS10,
 			InsecureSkipVerify: true,
 		},
-	}
-
-	if len(p.options.UpstreamHTTPProxies) > 0 {
-		roundtrip = &http.Transport{Proxy: func(req *http.Request) (*url.URL, error) {
-			return url.Parse(p.rbHTTP.Next())
-		}, ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	}
-	if len(p.options.UpstreamSOCKS5Proxies) > 0 {
-		// for each socks5 proxy create a dialer
-		socks5Dialers := make(map[string]proxy.Dialer)
-		for _, socks5Proxy := range p.options.UpstreamSOCKS5Proxies {
-			dialer, err := proxy.SOCKS5("tcp", socks5Proxy, nil, proxy.Direct)
-			if err != nil {
-				return nil, err
-			}
-			socks5Dialers[socks5Proxy] = dialer
-		}
-		roundtrip = &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			socks5Proxy := p.rbSOCKS5.Next()
-			socks5Dialer := socks5Dialers[socks5Proxy]
-			if cd, ok := socks5Dialer.(proxy.ContextDialer); ok {
-				return cd.DialContext(ctx, network, addr)
-			}
-			return socks5Dialer.Dial(network, addr)
-		}, ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	// the h2 transport rejects hop-by-hop Connection and Upgrade headers, so such requests stay on HTTP/1.1
 	h1 := roundtrip.Clone()
