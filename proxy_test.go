@@ -270,7 +270,7 @@ func TestProxyDNSMapping(t *testing.T) {
 			if err != nil {
 				t.Skipf("UDP listener unavailable: %v", err)
 			}
-			defer pc.Close()
+			defer func() { _ = pc.Close() }()
 			p, err := NewProxy(&Options{
 				ListenDNSAddr: pc.LocalAddr().String(),
 				DNSMapping:    "proxify-mapping.test:192.0.2.123",
@@ -288,7 +288,7 @@ func TestProxyDNSMapping(t *testing.T) {
 			server.NotifyStartedFunc = func() { close(started) }
 			go func() { _ = server.ActivateAndServe() }()
 			<-started
-			defer server.Shutdown()
+			defer func() { _ = server.Shutdown() }()
 			data, err := p.Dialer.GetDNSData("proxify-mapping.test")
 			if err != nil {
 				t.Fatal(err)
