@@ -108,6 +108,7 @@ CONFIGURATION:
    -a, -allow string[]         Allowed list of IP/CIDR's to be proxied
    -d, -deny string[]          Denied list of IP/CIDR's to be proxied
    -pt, -passthrough string[]  List of passthrough domains
+   -inspect string[]           List of domains to intercept, all others pass through
 
 DEBUG:
    -nc, -no-color      No Color
