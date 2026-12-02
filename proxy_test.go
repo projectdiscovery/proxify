@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/martian/v3"
+	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/proxify/pkg/logger"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
@@ -253,6 +255,51 @@ func TestProxyForwardsPOSTBodyWithHAR(t *testing.T) {
 	}
 	if !strings.Contains(string(data), payload[:32]) {
 		t.Fatalf("HAR missing request body: %s", data)
+	}
+}
+
+func TestProxyDNSMapping(t *testing.T) {
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	original := fastdialer.DefaultOptions
+	fastdialer.DefaultOptions.ResolversFile = false
+	fastdialer.DefaultOptions.HostsFile = false
+	fastdialer.DefaultOptions.MaxRetries = 1
+	t.Cleanup(func() { fastdialer.DefaultOptions = original })
+	for _, addr := range []string{"127.0.0.1:0", "127.0.0.2:0", "0.0.0.0:0", "[::1]:0", "[::]:0"} {
+		t.Run(addr, func(t *testing.T) {
+			pc, err := net.ListenPacket("udp", addr)
+			if err != nil {
+				t.Skipf("UDP listener unavailable: %v", err)
+			}
+			defer func() { _ = pc.Close() }()
+			p, err := NewProxy(&Options{
+				ListenDNSAddr: pc.LocalAddr().String(),
+				DNSMapping:    "proxify-mapping.test:192.0.2.123",
+				Elastic:       &elastic.Options{},
+				Kafka:         &kafka.Options{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Stop()
+			defer p.Dialer.Close()
+			defer p.tinyDNS.Close()
+			server := &dns.Server{PacketConn: pc, Handler: p.tinyDNS}
+			started := make(chan struct{})
+			server.NotifyStartedFunc = func() { close(started) }
+			go func() { _ = server.ActivateAndServe() }()
+			<-started
+			defer func() { _ = server.Shutdown() }()
+			data, err := p.Dialer.GetDNSData("proxify-mapping.test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data.A) != 1 || data.A[0] != "192.0.2.123" {
+				t.Fatalf("mapped A records = %v, want [192.0.2.123]", data.A)
+			}
+		})
 	}
 }
 
