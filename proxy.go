@@ -561,7 +561,37 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 			return socks5Dialer.Dial(network, addr)
 		}, ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
-	return roundtrip, nil
+	// the h2 transport rejects hop-by-hop Connection and Upgrade headers, so such requests stay on HTTP/1.1
+	h1 := roundtrip.Clone()
+	h1.ForceAttemptHTTP2 = false
+	h1.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	// Clone has already advertised h2 via ALPN in the copied TLS config
+	h1.TLSClientConfig.NextProtos = nil
+	return &hopByHopRoundTripper{h2: roundtrip, h1: h1}, nil
+}
+
+type hopByHopRoundTripper struct {
+	h2 *http.Transport
+	h1 *http.Transport
+}
+
+func (rt *hopByHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if needsHTTP1(req) {
+		return rt.h1.RoundTrip(req)
+	}
+	return rt.h2.RoundTrip(req)
+}
+
+// needsHTTP1 reports whether req carries headers the h2 transport refuses to send
+func needsHTTP1(req *http.Request) bool {
+	if req.Header.Get("Upgrade") != "" {
+		return true
+	}
+	conn := req.Header.Values("Connection")
+	if len(conn) > 1 {
+		return true
+	}
+	return len(conn) == 1 && !strings.EqualFold(conn[0], "close") && !strings.EqualFold(conn[0], "keep-alive")
 }
 
 func (p *Proxy) httpTunnelDialer(ctx context.Context, network, addr string) (net.Conn, error) {

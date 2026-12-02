@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
+	rbtransport "github.com/projectdiscovery/roundrobin/transport"
 )
 
 func TestRoundTripperNegotiatesHTTP2(t *testing.T) {
@@ -127,5 +128,84 @@ func TestProxyServesHTTP2UpstreamToHTTP1Client(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "HTTP/2.0 200") {
 		t.Errorf("log does not record the HTTP/2 response: %s", data)
+	}
+}
+
+func TestRoundTripperSendsHopByHopHeadersOverHTTP1(t *testing.T) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Proto)
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	// minimal net/http forward proxy that tunnels CONNECT requests
+	forward := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "CONNECT only", http.StatusMethodNotAllowed)
+			return
+		}
+		dst, err := net.Dial("tcp", r.Host)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		src, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			_ = dst.Close()
+			return
+		}
+		go func() { _, _ = io.Copy(dst, src); _ = dst.Close() }()
+		_, _ = io.Copy(src, dst)
+		_ = src.Close()
+	}))
+	defer forward.Close()
+
+	rbHTTP, err := rbtransport.New(forward.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxies := map[string]*Proxy{
+		"direct":         {options: &Options{}},
+		"upstream proxy": {options: &Options{UpstreamHTTPProxies: []string{forward.URL}}, rbHTTP: rbHTTP},
+	}
+	cases := []struct {
+		name   string
+		header http.Header
+		want   string
+	}{
+		{"plain", http.Header{}, "HTTP/2.0"},
+		{"keep-alive", http.Header{"Connection": {"keep-alive"}}, "HTTP/2.0"},
+		{"connection tokens", http.Header{"Connection": {"keep-alive, TE"}, "Te": {"trailers"}}, "HTTP/1.1"},
+		{"repeated connection", http.Header{"Connection": {"keep-alive", "close"}}, "HTTP/1.1"},
+		{"upgrade", http.Header{"Connection": {"Upgrade"}, "Upgrade": {"foo"}}, "HTTP/1.1"},
+	}
+	for pname, p := range proxies {
+		rt, err := p.getRoundTripper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range cases {
+			req, err := http.NewRequest(http.MethodGet, upstream.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header = tc.header
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				t.Errorf("%s/%s: round trip: %v", pname, tc.name, err)
+				continue
+			}
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				t.Errorf("%s/%s: %v", pname, tc.name, err)
+				continue
+			}
+			if resp.StatusCode != http.StatusOK || string(body) != tc.want {
+				t.Errorf("%s/%s: got %d %q, want 200 %q", pname, tc.name, resp.StatusCode, body, tc.want)
+			}
+		}
 	}
 }
