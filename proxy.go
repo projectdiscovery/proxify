@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -36,7 +35,6 @@ import (
 	readerUtil "github.com/projectdiscovery/utils/reader"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	"github.com/things-go/go-socks5"
-	"golang.org/x/net/proxy"
 )
 
 type OnRequestFunc func(req *http.Request, ctx *martian.Context) error
@@ -278,6 +276,9 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		userData = &types.UserData{}
 	}
 	userData.HasResponse = true
+	// The client side speaks HTTP/1.x even when upstream answered over HTTP/2.
+	// Deferred so the logs keep the protocol the server actually used.
+	defer matchClientProto(resp)
 
 	// if content-length is zero and remove header
 	if resp.ContentLength == 0 {
@@ -323,6 +324,19 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		resp.Close = true
 	}
 	return nil
+}
+
+func matchClientProto(resp *http.Response) {
+	if resp.ProtoMajor < 2 || resp.Request == nil {
+		return
+	}
+	resp.Proto = resp.Request.Proto
+	resp.ProtoMajor = resp.Request.ProtoMajor
+	resp.ProtoMinor = resp.Request.ProtoMinor
+	// h2 responses without a Content-Length have no framing in HTTP/1.1, so stream them chunked
+	if resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.Request.ProtoAtLeast(1, 1) {
+		resp.TransferEncoding = []string{"chunked"}
+	}
 }
 
 // MatchReplaceRequest strings or regex
@@ -510,7 +524,13 @@ func (p *Proxy) setupHTTPProxy() error {
 
 // getRoundTripper returns RoundTripper configured with options
 func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
+	// martian only installs its dialer on a bare *http.Transport, so the dialer is set here;
+	// it applies allow/deny rules, custom DNS and upstream proxy chaining
 	roundtrip := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return p.Dialer.Dial(ctx, network, addr)
+		},
+		ForceAttemptHTTP2:   true,
 		MaxIdleConnsPerHost: -1,
 		MaxIdleConns:        0,
 		MaxConnsPerHost:     0,
@@ -519,32 +539,37 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 			InsecureSkipVerify: true,
 		},
 	}
+	// the h2 transport rejects hop-by-hop Connection and Upgrade headers, so such requests stay on HTTP/1.1
+	h1 := roundtrip.Clone()
+	h1.ForceAttemptHTTP2 = false
+	h1.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	// Clone has already advertised h2 via ALPN in the copied TLS config
+	h1.TLSClientConfig.NextProtos = nil
+	return &hopByHopRoundTripper{h2: roundtrip, h1: h1}, nil
+}
 
-	if len(p.options.UpstreamHTTPProxies) > 0 {
-		roundtrip = &http.Transport{Proxy: func(req *http.Request) (*url.URL, error) {
-			return url.Parse(p.rbHTTP.Next())
-		}, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+type hopByHopRoundTripper struct {
+	h2 *http.Transport
+	h1 *http.Transport
+}
+
+func (rt *hopByHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if needsHTTP1(req) {
+		return rt.h1.RoundTrip(req)
 	}
-	if len(p.options.UpstreamSOCKS5Proxies) > 0 {
-		// for each socks5 proxy create a dialer
-		socks5Dialers := make(map[string]proxy.Dialer)
-		for _, socks5Proxy := range p.options.UpstreamSOCKS5Proxies {
-			dialer, err := proxy.SOCKS5("tcp", socks5Proxy, nil, proxy.Direct)
-			if err != nil {
-				return nil, err
-			}
-			socks5Dialers[socks5Proxy] = dialer
-		}
-		roundtrip = &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			socks5Proxy := p.rbSOCKS5.Next()
-			socks5Dialer := socks5Dialers[socks5Proxy]
-			if cd, ok := socks5Dialer.(proxy.ContextDialer); ok {
-				return cd.DialContext(ctx, network, addr)
-			}
-			return socks5Dialer.Dial(network, addr)
-		}, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	return rt.h2.RoundTrip(req)
+}
+
+// needsHTTP1 reports whether req carries headers the h2 transport refuses to send
+func needsHTTP1(req *http.Request) bool {
+	if req.Header.Get("Upgrade") != "" {
+		return true
 	}
-	return roundtrip, nil
+	conn := req.Header.Values("Connection")
+	if len(conn) > 1 {
+		return true
+	}
+	return len(conn) == 1 && !strings.EqualFold(conn[0], "close") && !strings.EqualFold(conn[0], "keep-alive")
 }
 
 func (p *Proxy) httpTunnelDialer(ctx context.Context, network, addr string) (net.Conn, error) {
