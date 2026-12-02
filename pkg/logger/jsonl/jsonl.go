@@ -28,8 +28,12 @@ func (j *JsonLinesWriter) Write(data *types.HTTPRequestResponseLog) error {
 	if err != nil {
 		return err
 	}
-	_, _ = j.f.WriteString(strings.ReplaceAll(string(binx), "\n", "\\n")) // escape new lines
-	_, _ = j.f.WriteString("\n")
+	if _, err := j.f.WriteString(strings.ReplaceAll(string(binx), "\n", "\\n")); err != nil { // escape new lines
+		return err
+	}
+	if _, err := j.f.WriteString("\n"); err != nil {
+		return err
+	}
 	return nil
 }
 
