@@ -1,6 +1,7 @@
 package proxify
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
+	"github.com/things-go/go-socks5"
 )
 
 func TestProxyForwardsPOSTBody(t *testing.T) {
@@ -361,6 +364,103 @@ func TestSkipMITM(t *testing.T) {
 			if got := p.skipMITM(req); got != tt.want {
 				t.Errorf("skipMITM(%q) = %v, want %v", tt.host, got, tt.want)
 			}
+		})
+	}
+}
+
+func TestUpstreamSOCKS5ProxyURLAndBareHost(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("via-socks5"))
+	}))
+	defer upstream.Close()
+
+	for _, tc := range []struct {
+		name     string
+		withAuth bool
+		format   func(addr string) string
+	}{
+		{
+			name:   "socks5 URL scheme",
+			format: func(addr string) string { return "socks5://" + addr },
+		},
+		{
+			name:     "socks5 URL scheme with credentials",
+			withAuth: true,
+			format:   func(addr string) string { return "socks5://alice:secret@" + addr },
+		},
+		{
+			name:   "bare host port",
+			format: func(addr string) string { return addr },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dialed atomic.Int32
+			opts := []socks5.Option{
+				socks5.WithLogger(socks5.NewLogger(nil)),
+				socks5.WithDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
+					dialed.Add(1)
+					return (&net.Dialer{}).DialContext(ctx, network, addr)
+				}),
+			}
+			if tc.withAuth {
+				creds := socks5.StaticCredentials{"alice": "secret"}
+				opts = append(opts, socks5.WithAuthMethods([]socks5.Authenticator{socks5.UserPassAuthenticator{Credentials: creds}}))
+			}
+			srv := socks5.NewServer(opts...)
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
+			go func() { _ = srv.Serve(ln) }()
+
+			proxyEntry := tc.format(ln.Addr().String())
+			rrDialer, err := newSOCKS5ProxyRoundRobinDialer([]string{proxyEntry})
+			if err != nil {
+				t.Fatalf("newSOCKS5ProxyRoundRobinDialer failed: %v", err)
+			}
+			fdOpts := fastdialer.DefaultOptions
+			fdOpts.ProxyDialer = &rrDialer
+			fd, err := fastdialer.NewDialer(fdOpts)
+			if err != nil {
+				t.Fatalf("fastdialer.NewDialer failed: %v", err)
+			}
+			defer fd.Close()
+			p := &Proxy{
+				options: &Options{UpstreamSOCKS5Proxies: []string{proxyEntry}},
+				Dialer:  fd,
+			}
+			rt, err := p.getRoundTripper()
+			if err != nil {
+				t.Fatalf("getRoundTripper failed: %v", err)
+			}
+			if hrt, ok := rt.(*hopByHopRoundTripper); ok {
+				defer hrt.h1.CloseIdleConnections()
+				defer hrt.h2.CloseIdleConnections()
+			}
+			client := &http.Client{Transport: rt, Timeout: 5 * time.Second}
+			resp, err := client.Get(upstream.URL)
+			if err != nil {
+				t.Fatalf("plain HTTP via upstream SOCKS5 failed: %v", err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != "via-socks5" {
+				t.Fatalf("got body %q, want via-socks5", body)
+			}
+			if dialed.Load() == 0 {
+				t.Fatal("expected plain HTTP request to dial through SOCKS5 proxy")
+			}
+
+			u, _ := url.Parse(upstream.URL)
+			conn, err := rrDialer.Dial("tcp", u.Host)
+			if err != nil {
+				t.Fatalf("round-robin dialer failed: %v", err)
+			}
+			_ = conn.Close()
 		})
 	}
 }
