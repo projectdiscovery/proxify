@@ -290,6 +290,8 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		return p.options.OnResponseCallback(resp, ctx)
 	}
 
+	p.decodeForResponseRules(resp)
+
 	boolSlice := []bool{}
 	for _, expr := range p.options.ResponseDSL {
 		m, _ := util.HTTPResponseToMap(resp)
