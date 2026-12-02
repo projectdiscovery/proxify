@@ -36,10 +36,10 @@ func TestSocketConnConcurrentErrors(t *testing.T) {
 func TestSocketConnShutdownClosesBothDirections(t *testing.T) {
 	left, client := net.Pipe()
 	right, target := net.Pipe()
-	defer left.Close()
-	defer client.Close()
-	defer right.Close()
-	defer target.Close()
+	defer func() { _ = left.Close() }()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = right.Close() }()
+	defer func() { _ = target.Close() }()
 	p := &SocketConn{lconn: left, rconn: right, errsig: make(chan bool)}
 	done := make(chan struct{})
 	go func() { p.fullduplex(); close(done) }()
@@ -60,8 +60,8 @@ func TestSocketConnShutdownClosesBothDirections(t *testing.T) {
 func TestSocketConnTransfersBeforeShutdown(t *testing.T) {
 	left, client := net.Pipe()
 	right, target := net.Pipe()
-	defer client.Close()
-	defer target.Close()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = target.Close() }()
 	p := &SocketConn{lconn: left, rconn: right, errsig: make(chan bool)}
 	done := make(chan struct{})
 	go func() { p.fullduplex(); close(done) }()
