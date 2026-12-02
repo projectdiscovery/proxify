@@ -253,6 +253,8 @@ Replay all the dumped requests/responses into the destination URL (http://127.0.
 replay -output "logs/"
 ```
 
+`replay` intercepts HTTPS with the same CA as proxify (loaded from `~/.config/proxify/`, or `-config-directory`), so trust that CA in the upstream tool.
+
 ### Installing SSL Certificate
 
 A certificate authority is generated for proxify which is stored in the folder `~/.config/proxify/` as default, manually can be specified by `-config` flag. The generated certificate can be imported by visiting [http://proxify/cacert](http://proxify/cacert) in a browser connected to proxify. 
