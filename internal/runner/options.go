@@ -59,6 +59,7 @@ type Options struct {
 	Kafka                       kafka.Options
 	PassThrough                 goflags.StringSlice // Passthrough items list
 	Inspect                     goflags.StringSlice
+	Auth                        string
 	MaxSize                     int
 	DisableUpdateCheck          bool // DisableUpdateCheck disables automatic update check
 	OutputJsonl                 bool // OutputJsonl outputs data in JSONL format
@@ -124,6 +125,7 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringSliceVarP(&options.Allow, "allow", "a", nil, "Allowed list of IP/CIDR's to be proxied", goflags.FileNormalizedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.Deny, "deny", "d", nil, "Denied list of IP/CIDR's to be proxied", goflags.FileNormalizedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.PassThrough, "passthrough", "pt", nil, "List of passthrough domains", goflags.FileNormalizedStringSliceOptions),
+		flagSet.StringVar(&options.Auth, "auth", "", "username:password required to use the HTTP and SOCKS5 listeners"),
 		flagSet.StringSliceVar(&options.Inspect, "inspect", nil, "List of domains to intercept, all others pass through", goflags.FileNormalizedStringSliceOptions),
 	)
 

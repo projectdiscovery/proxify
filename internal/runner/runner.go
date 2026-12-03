@@ -62,6 +62,7 @@ func NewRunner(options *Options) (*Runner, error) {
 		Deny:                        options.Deny,
 		PassThrough:                 options.PassThrough,
 		Inspect:                     options.Inspect,
+		Auth:                        options.Auth,
 	})
 	if err != nil {
 		return nil, err
