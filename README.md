@@ -93,9 +93,10 @@ NETWORK:
    -r, -resolver string      Custom DNS resolvers to use (ip:port)
 
 PROXY:
-   -hp, -http-proxy string[]    Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)
-   -sp, -socks5-proxy string[]  Upstream SOCKS5 Proxies (eg socks5://proxy-ip:proxy-port)
-   -c int                       Number of requests before switching to the next upstream proxy (default 1)
+   -hp, -http-proxy string[]       Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)
+   -sp, -socks5-proxy string[]     Upstream SOCKS5 Proxies (eg socks5://proxy-ip:proxy-port)
+   -c int                          Number of requests before switching to the next upstream proxy (default 1)
+   -tlsi, -tls-impersonate string  TLS client hello sent to upstream servers (chrome, random, or ja3 full string)
 
 EXPORT:
    -max-size int  Max export data size (request/responses will be truncated) (default 9223372036854775807)
