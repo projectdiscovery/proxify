@@ -232,6 +232,8 @@ proxify -request-dsl "contains(request,'firefox')" -response-dsl "contains(respo
 
 Proxify supports modifying Request and Responses on the fly with DSL language.
 
+When response filters or match-replace rules are set, gzip, deflate, brotli and zstd bodies are decompressed first so the rules see the content, and the client receives the decoded body.
+
 Here is an example to replace `firefox` word from request to `chrome`:
 
 ```shell
