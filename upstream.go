@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 
 	rbtransport "github.com/projectdiscovery/roundrobin/transport"
 	"golang.org/x/net/proxy"
@@ -111,6 +112,25 @@ func (d *socks5ProxyRoundRobinDialer) Dial(network, addr string) (net.Conn, erro
 	return dialer.Dial(network, addr)
 }
 
+func newSOCKS5Dialer(proxyAddr string) (proxy.Dialer, *url.URL, error) {
+	normalized := proxyAddr
+	if !strings.Contains(normalized, "://") {
+		normalized = "socks5://" + normalized
+	}
+	proxyURL, err := url.Parse(normalized)
+	if err != nil {
+		return nil, nil, err
+	}
+	if proxyURL.Host == "" {
+		return nil, nil, fmt.Errorf("invalid socks5 proxy address %q", proxyAddr)
+	}
+	dialer, err := proxy.FromURL(proxyURL, proxy.Direct)
+	if err != nil {
+		return nil, nil, err
+	}
+	return dialer, proxyURL, nil
+}
+
 func newSOCKS5ProxyRoundRobinDialer(upstreamProxies []string) (proxy.Dialer, error) {
 	if len(upstreamProxies) == 0 {
 		return nil, fmt.Errorf("proxy URLs cannot be empty")
@@ -119,24 +139,12 @@ func newSOCKS5ProxyRoundRobinDialer(upstreamProxies []string) (proxy.Dialer, err
 	proxyURLs := make([]*url.URL, 0, len(upstreamProxies))
 	dialers := make(map[string]proxy.Dialer)
 	for _, proxyAddr := range upstreamProxies {
-		proxyURL, err := url.Parse(proxyAddr)
+		dialer, proxyURL, err := newSOCKS5Dialer(proxyAddr)
 		if err != nil {
 			return nil, err
 		}
 		proxyURLs = append(proxyURLs, proxyURL)
-		var auth *proxy.Auth
-		if proxyURL.User != nil {
-			password, _ := proxyURL.User.Password()
-			auth = &proxy.Auth{
-				User:     proxyURL.User.Username(),
-				Password: password,
-			}
-		}
-		dialer, err := proxy.SOCKS5("tcp", proxyURL.Host, auth, proxy.Direct)
-		if err != nil {
-			return nil, err
-		}
-		dialers[proxyAddr] = dialer
+		dialers[proxyURL.String()] = dialer
 	}
 
 	robin, err := rbtransport.NewWithOptions(1, toStringSlice(proxyURLs)...)

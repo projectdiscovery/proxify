@@ -4,11 +4,13 @@ import (
 	"crypto/tls"
 	"flag"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/proxify"
 	"github.com/projectdiscovery/tinydns"
@@ -44,23 +46,94 @@ func httpserver(addr string) error {
 	return http.ListenAndServe(addr, nil)
 }
 
-func dnsserver(listenAddr, resolverAddr, dnsMap string) {
-	domainsToAddresses := make(map[string]*tinydns.DnsRecord)
+// parseDNSMapping parses "domain:ip,domain:ip" pairs. The split happens at the
+// first colon, so IPv6 addresses are accepted and become AAAA records. Spaces
+// around entries are ignored and invalid entries are reported and skipped.
+func parseDNSMapping(dnsMap string) map[string]*tinydns.DnsRecord {
+	records := make(map[string]*tinydns.DnsRecord)
 	for _, dnsitem := range strings.Split(dnsMap, ",") {
-		tokens := strings.Split(dnsitem, ":")
-		if len(tokens) != 2 {
+		dnsitem = strings.TrimSpace(dnsitem)
+		if dnsitem == "" {
 			continue
 		}
-		domainsToAddresses[tokens[0]] = &tinydns.DnsRecord{A: []string{tokens[1]}}
+		domain, address, ok := strings.Cut(dnsitem, ":")
+		domain, address = strings.TrimSpace(domain), strings.TrimSpace(address)
+		ip := net.ParseIP(address)
+		if !ok || domain == "" || ip == nil {
+			gologger.Warning().Msgf("Skipping invalid dns mapping %q, expected domain:ip\n", dnsitem)
+			continue
+		}
+		record, exists := records[domain]
+		if !exists {
+			record = &tinydns.DnsRecord{}
+			records[domain] = record
+		}
+		if ip.To4() != nil {
+			record.A = append(record.A, address)
+		} else {
+			record.AAAA = append(record.AAAA, address)
+		}
 	}
-	tinydns, _ := tinydns.New(&tinydns.Options{
+	return records
+}
+
+// aRecords returns the A-only part of records. tinydns only answers mapped
+// A queries, so domains without IPv4 addresses are left out and resolved
+// upstream.
+func aRecords(records map[string]*tinydns.DnsRecord) map[string]*tinydns.DnsRecord {
+	aOnly := make(map[string]*tinydns.DnsRecord)
+	for domain, record := range records {
+		if len(record.A) > 0 {
+			aOnly[domain] = &tinydns.DnsRecord{A: record.A}
+		}
+	}
+	return aOnly
+}
+
+// aaaaReply answers an AAAA query for a mapped domain, or returns nil when
+// the request should be handled by tinydns.
+func aaaaReply(records map[string]*tinydns.DnsRecord, req *dns.Msg) *dns.Msg {
+	if len(req.Question) != 1 || req.Question[0].Qtype != dns.TypeAAAA {
+		return nil
+	}
+	question := req.Question[0]
+	record, ok := records[strings.TrimSuffix(question.Name, ".")]
+	if !ok || len(record.AAAA) == 0 {
+		return nil
+	}
+	reply := new(dns.Msg)
+	reply.SetReply(req)
+	reply.Authoritative = true
+	for _, address := range record.AAAA {
+		reply.Answer = append(reply.Answer, &dns.AAAA{
+			Hdr:  dns.RR_Header{Name: question.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 3600},
+			AAAA: net.ParseIP(address),
+		})
+	}
+	return reply
+}
+
+func dnsserver(listenAddr, resolverAddr, dnsMap string) {
+	domainsToAddresses := parseDNSMapping(dnsMap)
+	tinydns, err := tinydns.New(&tinydns.Options{
 		ListenAddress:   listenAddr,
 		UpstreamServers: []string{resolverAddr},
 		Net:             "udp",
-		DnsRecords:      domainsToAddresses,
+		DnsRecords:      aRecords(domainsToAddresses),
 	})
+	if err != nil {
+		gologger.Fatal().Msgf("Could not create dns server: %s\n", err)
+	}
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+		if reply := aaaaReply(domainsToAddresses, req); reply != nil {
+			_ = w.WriteMsg(reply)
+			return
+		}
+		tinydns.ServeDNS(w, req)
+	})
+	server := &dns.Server{Addr: listenAddr, Net: "udp", Handler: handler}
 	go func() {
-		if err := tinydns.Run(); err != nil {
+		if err := server.ListenAndServe(); err != nil {
 			gologger.Fatal().Msgf("%s\n", err)
 		}
 	}()

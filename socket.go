@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/projectdiscovery/dsl"
@@ -24,7 +25,7 @@ type SocketProxy struct {
 type SocketConn struct {
 	// laddr, raddr            net.Addr //nolint
 	lconn, rconn            net.Conn
-	erred                   bool
+	errOnce                 sync.Once
 	errsig                  chan bool
 	httpclient              *http.Client
 	HTTPServer              string
@@ -173,29 +174,33 @@ func (p *SocketProxy) Proxy(conn net.Conn) error {
 }
 
 func (p *SocketConn) err(s string, err error) {
-	log.Println(err)
-	if p.erred {
-		return
-	}
 	if err != io.EOF {
 		log.Printf(s, err)
 	}
-	p.errsig <- true
-	p.erred = true
+	p.errOnce.Do(func() { close(p.errsig) })
 }
 
 func (p *SocketConn) fullduplex() {
-	//bidirectional copy
 	log.Printf("Opened %s >>> %s", p.lconn.LocalAddr(), p.rconn.RemoteAddr())
-	go p.pipe(p.lconn, p.rconn)
-	go p.pipe(p.rconn, p.lconn)
 	if p.Timeout > 0 {
 		p.lconn.SetDeadline(time.Now().Add(p.Timeout)) //nolint
 		p.rconn.SetDeadline(time.Now().Add(p.Timeout)) //nolint
 	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		p.pipe(p.lconn, p.rconn)
+	}()
+	go func() {
+		defer wg.Done()
+		p.pipe(p.rconn, p.lconn)
+	}()
 
-	//wait for close...
 	<-p.errsig
+	_ = p.lconn.Close()
+	_ = p.rconn.Close()
+	wg.Wait()
 	log.Printf("Closed (%d bytes sent, %d bytes received)", p.sentBytes, p.receivedBytes)
 }
 
@@ -233,9 +238,15 @@ func (p *SocketConn) pipe(src, dst io.ReadWriter) {
 				// In case of error use the original value
 				if err != nil {
 					log.Printf("%s\n", err)
-				} else {
-					// otherwise replace it
-					b = newB.([]byte)
+					continue
+				}
+				switch replaced := newB.(type) {
+				case []byte:
+					b = replaced
+				case string:
+					b = []byte(replaced)
+				default:
+					log.Printf("ignoring match-replace result of unexpected type %T\n", newB)
 				}
 			}
 
@@ -252,9 +263,15 @@ func (p *SocketConn) pipe(src, dst io.ReadWriter) {
 				// In case of error use the original value
 				if err != nil {
 					log.Printf("%s\n", err)
-				} else {
-					// otherwise replace it
-					b = newB.([]byte)
+					continue
+				}
+				switch replaced := newB.(type) {
+				case []byte:
+					b = replaced
+				case string:
+					b = []byte(replaced)
+				default:
+					log.Printf("ignoring match-replace result of unexpected type %T\n", newB)
 				}
 			}
 

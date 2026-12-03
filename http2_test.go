@@ -167,12 +167,13 @@ func TestRoundTripperSendsHopByHopHeadersOverHTTP1(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		src, _, err := w.(http.Hijacker).Hijack()
+		src, brw, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			_ = dst.Close()
 			return
 		}
-		go func() { _, _ = io.Copy(dst, src); _ = dst.Close() }()
+		// the server may already have buffered the first bytes the client sent after the 200
+		go func() { _, _ = io.Copy(dst, brw.Reader); _ = dst.Close() }()
 		_, _ = io.Copy(src, dst)
 		_ = src.Close()
 	}))
