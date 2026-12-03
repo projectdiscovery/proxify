@@ -68,6 +68,8 @@ type Options struct {
 	Deny                        []string
 	Allow                       []string
 	PassThrough                 []string
+	ClientCert                  string
+	ClientKey                   string
 	Inspect                     []string
 	UpstreamProxyRequestsNumber int
 	Elastic                     *elastic.Options
@@ -549,6 +551,13 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 			MinVersion:         tls.VersionTLS10,
 			InsecureSkipVerify: true,
 		},
+	}
+	if p.options.ClientCert != "" {
+		cert, err := tls.LoadX509KeyPair(p.options.ClientCert, p.options.ClientKey)
+		if err != nil {
+			return nil, errkit.Wrap(err, "could not load client certificate")
+		}
+		roundtrip.TLSClientConfig.Certificates = []tls.Certificate{cert}
 	}
 	// the h2 transport rejects hop-by-hop Connection and Upgrade headers, so such requests stay on HTTP/1.1
 	h1 := roundtrip.Clone()
