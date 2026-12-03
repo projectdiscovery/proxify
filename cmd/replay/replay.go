@@ -34,6 +34,8 @@ type Options struct {
 	HTTPProxyListenerAddress string
 	OutputFolder             string
 	ConfigDir                string
+	JSONL                    string
+	Proxy                    string
 }
 
 func main() {
@@ -45,7 +47,16 @@ func main() {
 	flag.StringVar(&options.DNSListenerAddress, "dns-addr", ":10000", "DNS UDP Server Listen Address")
 	flag.StringVar(&options.HTTPProxyListenerAddress, "proxy-addr", ":8081", "HTTP Proxy Server Listen Address")
 	flag.StringVar(&options.ConfigDir, "config-directory", filepath.Join(homeDir, ".config", "proxify"), "Directory holding the proxify CA")
+	flag.StringVar(&options.JSONL, "jsonl", "", "Resend the requests in a proxify JSONL output file")
+	flag.StringVar(&options.Proxy, "proxy", "", "Proxy for -jsonl requests, such as a proxify listener to apply its rules")
 	flag.Parse()
+
+	if options.JSONL != "" {
+		if err := runJSONL(options.JSONL, options.Proxy); err != nil {
+			gologger.Fatal().Msgf("%s\n", err)
+		}
+		return
+	}
 
 	if err := loadCA(options.ConfigDir); err != nil {
 		gologger.Fatal().Msgf("%s\n", err)

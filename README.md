@@ -255,6 +255,15 @@ replay -output "logs/"
 
 `replay` intercepts HTTPS with the same CA as proxify (loaded from `~/.config/proxify/`, or `-config-directory`), so trust that CA in the upstream tool.
 
+### Resend captured requests
+
+`replay -jsonl` sends every request from proxify JSONL output to its original target again, in order, and prints the status of each one. Use `-proxy` to send them through another proxify listener (to apply its match-replace rules or upstream proxies) or through Burp.
+
+```shell
+replay -jsonl proxify_logs.jsonl
+replay -jsonl proxify_logs.jsonl -proxy http://127.0.0.1:8888
+```
+
 ### Installing SSL Certificate
 
 A certificate authority is generated for proxify which is stored in the folder `~/.config/proxify/` as default, manually can be specified by `-config` flag. The generated certificate can be imported by visiting [http://proxify/cacert](http://proxify/cacert) in a browser connected to proxify. 
