@@ -58,6 +58,8 @@ type Options struct {
 	Elastic                     elastic.Options
 	Kafka                       kafka.Options
 	PassThrough                 goflags.StringSlice // Passthrough items list
+	ClientCert                  string
+	ClientKey                   string
 	Inspect                     goflags.StringSlice
 	Auth                        string
 	MaxSize                     int
@@ -111,6 +113,8 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringSliceVarP(&options.UpstreamHTTPProxies, "http-proxy", "hp", nil, "Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)", goflags.NormalizedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.UpstreamSOCKS5Proxies, "socks5-proxy", "sp", nil, "Upstream SOCKS5 Proxies (eg socks5://proxy-ip:proxy-port)", goflags.NormalizedStringSliceOptions),
 		flagSet.IntVar(&options.UpstreamProxyRequestsNumber, "c", 1, "Number of requests before switching to the next upstream proxy"),
+		flagSet.StringVar(&options.ClientCert, "client-cert", "", "PEM client certificate presented to upstream servers that require mutual TLS"),
+		flagSet.StringVar(&options.ClientKey, "client-key", "", "PEM private key for -client-cert"),
 	)
 
 	flagSet.CreateGroup("export", "Export",
@@ -145,6 +149,10 @@ func ParseOptions() (*Options, error) {
 	if options.ConfigDir != "" {
 		_ = os.MkdirAll(options.ConfigDir, permissionutil.ConfigFolderPermission)
 		readFlagsConfig(flagSet, options.ConfigDir)
+	}
+
+	if (options.ClientCert == "") != (options.ClientKey == "") {
+		return nil, errors.New("-client-cert and -client-key must be used together")
 	}
 
 	if len(options.UpstreamHTTPProxies) > 0 && len(options.UpstreamSOCKS5Proxies) > 0 {
