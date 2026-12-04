@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -67,7 +68,10 @@ type Options struct {
 	Deny                        []string
 	Allow                       []string
 	PassThrough                 []string
+	ClientCert                  string
+	ClientKey                   string
 	Inspect                     []string
+	Auth                        string
 	UpstreamProxyRequestsNumber int
 	Elastic                     *elastic.Options
 	Kafka                       *kafka.Options
@@ -84,9 +88,16 @@ type Proxy struct {
 	rbSOCKS5    *rbtransport.RoundTransport
 	proxifyMux  *http.ServeMux // serve banner page and static files
 	listenAddr  string
+	auth        *credentials
 }
 
 func NewProxy(options *Options) (*Proxy, error) {
+	auth, err := parseCredentials(options.Auth)
+	if err != nil {
+		return nil, err
+	}
+	warnIfExposed(options.ListenAddrHTTP, auth)
+	warnIfExposed(options.ListenAddrSOCKS5, auth)
 
 	switch options.Verbosity {
 	case types.VerbositySilent:
@@ -196,6 +207,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		rbHTTP:     rbHTTP,
 		rbSOCKS5:   rbSOCKS5,
 		proxifyMux: pMux,
+		auth:       auth,
 	}
 
 	if err := proxy.setupHTTPProxy(); err != nil {
@@ -204,16 +216,14 @@ func NewProxy(options *Options) (*Proxy, error) {
 
 	var socks5Proxy *socks5.Server
 	if options.ListenAddrSOCKS5 != "" {
+		socksOptions := []socks5.Option{socks5.WithDial(proxy.httpTunnelDialer)}
 		if options.Verbosity <= types.VerbositySilent {
-			socks5Proxy = socks5.NewServer(
-				socks5.WithLogger(socks5.NewLogger(log.New(io.Discard, "", log.Ltime|log.Lshortfile))),
-				socks5.WithDial(proxy.httpTunnelDialer),
-			)
-		} else {
-			socks5Proxy = socks5.NewServer(
-				socks5.WithDial(proxy.httpTunnelDialer),
-			)
+			socksOptions = append(socksOptions, socks5.WithLogger(socks5.NewLogger(log.New(io.Discard, "", log.Ltime|log.Lshortfile))))
 		}
+		if auth != nil {
+			socksOptions = append(socksOptions, socks5.WithCredential(socks5.StaticCredentials{auth.user: auth.pass}))
+		}
+		socks5Proxy = socks5.NewServer(socksOptions...)
 	}
 
 	proxy.socks5Proxy = socks5Proxy
@@ -230,6 +240,13 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	userData := types.UserData{
 		ID:   ctx.ID(),
 		Host: req.Host,
+	}
+
+	if !p.authorize(req, ctx) {
+		return p.rejectUnauthorized(ctx)
+	}
+	if p.auth != nil {
+		stripProxyHeaders(req.Header)
 	}
 
 	if stringsutil.EqualFoldAny(req.Host, "proxify", "proxify:443", "proxify:80", p.listenAddr) {
@@ -296,6 +313,8 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 	if p.options.OnResponseCallback != nil {
 		return p.options.OnResponseCallback(resp, ctx)
 	}
+
+	p.decodeForResponseRules(resp)
 
 	boolSlice := []bool{}
 	for _, expr := range p.options.ResponseDSL {
@@ -413,9 +432,30 @@ func (p *Proxy) MatchReplaceResponse(resp *http.Response) error {
 	respbuffer := fmt.Sprint(m["response"])
 	// lazy mode - epic level - rebuild
 	bf := bufio.NewReader(strings.NewReader(respbuffer))
-	responseNew, err := http.ReadResponse(bf, nil)
+	responseNew, err := http.ReadResponse(bf, resp.Request)
 	if err != nil {
 		return err
+	}
+
+	// the rules may change the body length, so frame the response on the
+	// rewritten bytes rather than on the Content-Length from before the edit
+	var body []byte
+	if len(responseNew.TransferEncoding) > 0 {
+		body, err = io.ReadAll(responseNew.Body)
+	} else {
+		body, err = io.ReadAll(bf)
+	}
+	if err != nil {
+		return err
+	}
+	newBody, err := readerUtil.NewReusableReadCloser(body)
+	if err != nil {
+		return err
+	}
+	contentLength := int64(len(body))
+	if resp.Request != nil && resp.Request.Method == http.MethodHead {
+		// HEAD responses carry no body but keep the length they announce
+		contentLength = responseNew.ContentLength
 	}
 
 	// closes old body to allow memory reuse
@@ -423,15 +463,14 @@ func (p *Proxy) MatchReplaceResponse(resp *http.Response) error {
 	resp.Status = responseNew.Status
 	resp.StatusCode = responseNew.StatusCode
 	resp.Header = responseNew.Header
-	resp.Body, err = readerUtil.NewReusableReadCloser(responseNew.Body)
-	if err != nil {
-		return err
-	}
-	resp.ContentLength = responseNew.ContentLength
-	resp.TransferEncoding = responseNew.TransferEncoding
+	resp.Body = newBody
+	resp.ContentLength = contentLength
+	resp.TransferEncoding = nil
 	resp.Trailer = responseNew.Trailer
 	if resp.ContentLength == 0 {
 		resp.Header.Del("Content-Length")
+	} else if resp.ContentLength > 0 {
+		resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 	return nil
 }
@@ -498,7 +537,7 @@ func (p *Proxy) Stop() {
 func (p *Proxy) setupHTTPProxy() error {
 	hp := martian.NewProxy()
 	hp.Miscellaneous.SetH1ConnectionHeader = true
-	hp.Miscellaneous.StripProxyHeaders = true
+	hp.Miscellaneous.StripProxyHeaders = p.auth == nil
 	hp.Miscellaneous.IgnoreWebSocketError = true
 	rt, err := p.getRoundTripper()
 	if err != nil {
@@ -530,6 +569,13 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 			MinVersion:         tls.VersionTLS10,
 			InsecureSkipVerify: true,
 		},
+	}
+	if p.options.ClientCert != "" {
+		cert, err := tls.LoadX509KeyPair(p.options.ClientCert, p.options.ClientKey)
+		if err != nil {
+			return nil, errkit.Wrap(err, "could not load client certificate")
+		}
+		roundtrip.TLSClientConfig.Certificates = []tls.Certificate{cert}
 	}
 	// the h2 transport rejects hop-by-hop Connection and Upgrade headers, so such requests stay on HTTP/1.1
 	h1 := roundtrip.Clone()
@@ -580,6 +626,11 @@ func (p *Proxy) httpTunnelDialer(ctx context.Context, _, addr string) (net.Conn,
 		URL:    &url.URL{Opaque: addr},
 		Host:   addr,
 		Header: make(http.Header),
+	}
+	if p.auth != nil {
+		req.SetBasicAuth(p.auth.user, p.auth.pass)
+		req.Header.Set("Proxy-Authorization", req.Header.Get("Authorization"))
+		req.Header.Del("Authorization")
 	}
 	if err := req.Write(conn); err != nil {
 		_ = conn.Close()

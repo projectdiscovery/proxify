@@ -96,6 +96,8 @@ PROXY:
    -hp, -http-proxy string[]    Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)
    -sp, -socks5-proxy string[]  Upstream SOCKS5 Proxies (eg socks5://proxy-ip:proxy-port)
    -c int                       Number of requests before switching to the next upstream proxy (default 1)
+   -client-cert string          PEM client certificate presented to upstream servers that require mutual TLS
+   -client-key string           PEM private key for -client-cert
 
 EXPORT:
    -max-size int  Max export data size (request/responses will be truncated) (default 9223372036854775807)
@@ -108,6 +110,7 @@ CONFIGURATION:
    -a, -allow string[]         Allowed list of IP/CIDR's to be proxied
    -d, -deny string[]          Denied list of IP/CIDR's to be proxied
    -pt, -passthrough string[]  List of passthrough domains
+   -auth string                username:password required to use the HTTP and SOCKS5 listeners
    -inspect string[]           List of domains to intercept, all others pass through
 
 DEBUG:
@@ -220,6 +223,16 @@ proxify -dns-addr ":53" -dns-mapping "www.google.it:192.168.1.1" -dns-resolver "
 
 This feature is used for example by the `replay` utility to hijack the connections and simulate responses. It may be useful during internal assessments with private dns servers. Using `*` as domain name matches all dns requests.
 
+### Require authentication
+
+Listening on a public address makes proxify usable by anyone who can reach it. Require credentials on both listeners with `-auth`:
+
+```shell
+proxify -ha 0.0.0.0:8888 -sa 0.0.0.0:10080 -auth user:pass
+```
+
+Clients send the credentials as proxy authentication, for example `curl -x http://host:8888 --proxy-user user:pass`. Proxify warns when a listener is reachable from other hosts without `-auth`.
+
 ### Match/Filter traffic with DSL
 
 If the request or response match the filters the dump is tagged with `.match.txt` suffix:
@@ -231,6 +244,8 @@ proxify -request-dsl "contains(request,'firefox')" -response-dsl "contains(respo
 ### Match and Replace on the fly
 
 Proxify supports modifying Request and Responses on the fly with DSL language.
+
+When response filters or match-replace rules are set, gzip, deflate, brotli and zstd bodies are decompressed first so the rules see the content, and the client receives the decoded body.
 
 Here is an example to replace `firefox` word from request to `chrome`:
 
@@ -257,7 +272,7 @@ replay -output "logs/"
 
 ### Installing SSL Certificate
 
-A certificate authority is generated for proxify which is stored in the folder `~/.config/proxify/` as default, manually can be specified by `-config` flag. The generated certificate can be imported by visiting [http://proxify/cacert](http://proxify/cacert) in a browser connected to proxify. 
+A certificate authority is generated for proxify which is stored in `~/.config/proxify/` by default; use `-config-directory` to change it. The generated certificate can be imported by visiting [http://proxify/cacert](http://proxify/cacert) in a browser connected to proxify. 
 
 Installation steps for the Root Certificate is similar to other proxy tools which includes adding the cert to system trusted root store.
 

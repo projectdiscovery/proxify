@@ -4,9 +4,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/proxify"
 	"github.com/projectdiscovery/proxify/pkg/certs"
 )
@@ -61,7 +61,10 @@ func NewRunner(options *Options) (*Runner, error) {
 		Allow:                       options.Allow,
 		Deny:                        options.Deny,
 		PassThrough:                 options.PassThrough,
+		ClientCert:                  options.ClientCert,
+		ClientKey:                   options.ClientKey,
 		Inspect:                     options.Inspect,
+		Auth:                        options.Auth,
 	})
 	if err != nil {
 		return nil, err
