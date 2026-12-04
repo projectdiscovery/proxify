@@ -59,7 +59,10 @@ type Options struct {
 	Kafka                       kafka.Options
 	PassThrough                 goflags.StringSlice // Passthrough items list
 	TLSImpersonate              string
+	ClientCert                  string
+	ClientKey                   string
 	Inspect                     goflags.StringSlice
+	Auth                        string
 	MaxSize                     int
 	DisableUpdateCheck          bool // DisableUpdateCheck disables automatic update check
 	OutputJsonl                 bool // OutputJsonl outputs data in JSONL format
@@ -112,6 +115,8 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringSliceVarP(&options.UpstreamSOCKS5Proxies, "socks5-proxy", "sp", nil, "Upstream SOCKS5 Proxies (eg socks5://proxy-ip:proxy-port)", goflags.NormalizedStringSliceOptions),
 		flagSet.IntVar(&options.UpstreamProxyRequestsNumber, "c", 1, "Number of requests before switching to the next upstream proxy"),
 		flagSet.StringVarP(&options.TLSImpersonate, "tls-impersonate", "tlsi", "", "TLS client hello sent to upstream servers (chrome, random, or ja3 full string)"),
+		flagSet.StringVar(&options.ClientCert, "client-cert", "", "PEM client certificate presented to upstream servers that require mutual TLS"),
+		flagSet.StringVar(&options.ClientKey, "client-key", "", "PEM private key for -client-cert"),
 	)
 
 	flagSet.CreateGroup("export", "Export",
@@ -126,6 +131,7 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringSliceVarP(&options.Allow, "allow", "a", nil, "Allowed list of IP/CIDR's to be proxied", goflags.FileNormalizedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.Deny, "deny", "d", nil, "Denied list of IP/CIDR's to be proxied", goflags.FileNormalizedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.PassThrough, "passthrough", "pt", nil, "List of passthrough domains", goflags.FileNormalizedStringSliceOptions),
+		flagSet.StringVar(&options.Auth, "auth", "", "username:password required to use the HTTP and SOCKS5 listeners"),
 		flagSet.StringSliceVar(&options.Inspect, "inspect", nil, "List of domains to intercept, all others pass through", goflags.FileNormalizedStringSliceOptions),
 	)
 
@@ -145,6 +151,10 @@ func ParseOptions() (*Options, error) {
 	if options.ConfigDir != "" {
 		_ = os.MkdirAll(options.ConfigDir, permissionutil.ConfigFolderPermission)
 		readFlagsConfig(flagSet, options.ConfigDir)
+	}
+
+	if (options.ClientCert == "") != (options.ClientKey == "") {
+		return nil, errors.New("-client-cert and -client-key must be used together")
 	}
 
 	if len(options.UpstreamHTTPProxies) > 0 && len(options.UpstreamSOCKS5Proxies) > 0 {

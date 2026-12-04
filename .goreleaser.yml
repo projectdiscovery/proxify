@@ -26,7 +26,7 @@ builds:
       id: proxify
 
     - binary: replay
-      main: cmd/replay/replay.go
+      main: ./cmd/replay
       env:
         - CGO_ENABLED=0
       goos:
