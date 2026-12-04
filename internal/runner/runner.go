@@ -64,6 +64,7 @@ func NewRunner(options *Options) (*Runner, error) {
 		TLSImpersonate:              options.TLSImpersonate,
 		ClientCert:                  options.ClientCert,
 		ClientKey:                   options.ClientKey,
+		Reverse:                     options.Reverse,
 		Inspect:                     options.Inspect,
 		Auth:                        options.Auth,
 	})

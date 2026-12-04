@@ -71,6 +71,7 @@ type Options struct {
 	TLSImpersonate              string
 	ClientCert                  string
 	ClientKey                   string
+	Reverse                     string
 	Inspect                     []string
 	Auth                        string
 	UpstreamProxyRequestsNumber int
@@ -90,6 +91,7 @@ type Proxy struct {
 	proxifyMux  *http.ServeMux // serve banner page and static files
 	listenAddr  string
 	auth        *credentials
+	reverse     *url.URL
 }
 
 func NewProxy(options *Options) (*Proxy, error) {
@@ -199,8 +201,13 @@ func NewProxy(options *Options) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
+	reverse, err := parseReverseTarget(options.Reverse)
+	if err != nil {
+		return nil, err
+	}
 
 	proxy := &Proxy{
+		reverse:    reverse,
 		logger:     logger,
 		options:    options,
 		Dialer:     dialer,
@@ -250,7 +257,9 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 		stripProxyHeaders(req.Header)
 	}
 
-	if stringsutil.EqualFoldAny(req.Host, "proxify", "proxify:443", "proxify:80", p.listenAddr) {
+	if p.reverse != nil {
+		rewriteForReverse(req, p.reverse)
+	} else if stringsutil.EqualFoldAny(req.Host, "proxify", "proxify:443", "proxify:80", p.listenAddr) {
 		// hijack if this is true
 		return p.hijackNServe(req, ctx)
 	}
@@ -506,6 +515,9 @@ func (p *Proxy) Run() error {
 		l, err := net.Listen("tcp", p.options.ListenAddrHTTP)
 		if err != nil {
 			gologger.Fatal().Msgf("failed to setup listener got %v", err)
+		}
+		if p.reverse != nil {
+			l = &sniffTLSListener{Listener: l, config: certs.GetMitMConfig().TLS()}
 		}
 		p.listenAddr = l.Addr().String()
 		wg.Add(1)

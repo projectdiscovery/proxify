@@ -63,6 +63,7 @@ type Options struct {
 	ClientKey                   string
 	Inspect                     goflags.StringSlice
 	Auth                        string
+	Reverse                     string
 	MaxSize                     int
 	DisableUpdateCheck          bool // DisableUpdateCheck disables automatic update check
 	OutputJsonl                 bool // OutputJsonl outputs data in JSONL format
@@ -108,6 +109,7 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringVarP(&options.ListenDNSAddr, "dns-addr", "da", "", "Listening DNS IP and Port address (ip:port)"),
 		flagSet.StringVarP(&options.DNSMapping, "dns-mapping", "dm", "", "Domain to IP DNS mapping (eg domain:ip,domain:ip,..)"),
 		flagSet.StringVarP(&options.DNSFallbackResolver, "resolver", "r", "", "Custom DNS resolvers to use (ip:port)"),
+		flagSet.StringVar(&options.Reverse, "reverse", "", "Reverse proxy mode: forward every request on the HTTP listener to this URL (eg https://api.example.com)"),
 	)
 
 	flagSet.CreateGroup("proxy", "Proxy",
@@ -155,6 +157,11 @@ func ParseOptions() (*Options, error) {
 
 	if (options.ClientCert == "") != (options.ClientKey == "") {
 		return nil, errors.New("-client-cert and -client-key must be used together")
+	}
+
+	// Reverse mode clients are not proxy-aware and never send Proxy-Authorization.
+	if options.Reverse != "" && options.Auth != "" {
+		return nil, errors.New("can't use -reverse and -auth at the same time")
 	}
 
 	if len(options.UpstreamHTTPProxies) > 0 && len(options.UpstreamSOCKS5Proxies) > 0 {

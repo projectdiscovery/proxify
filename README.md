@@ -87,10 +87,11 @@ FILTER:
 
 NETWORK:
    -ha, -http-addr string    Listening HTTP IP and Port address (ip:port) (default "127.0.0.1:8888")
-   -sa, -socks-addr          Listening SOCKS IP and Port address (ip:port) (default 127.0.0.1:10080)
+   -sa, -socks-addr string   Listening SOCKS IP and Port address (ip:port) (default "127.0.0.1:10080")
    -da, -dns-addr string     Listening DNS IP and Port address (ip:port)
    -dm, -dns-mapping string  Domain to IP DNS mapping (eg domain:ip,domain:ip,..)
    -r, -resolver string      Custom DNS resolvers to use (ip:port)
+   -reverse string           Reverse proxy mode: forward every request on the HTTP listener to this URL (eg https://api.example.com)
 
 PROXY:
    -hp, -http-proxy string[]       Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)
@@ -259,6 +260,14 @@ Another example using **regex** based replacement of response:
 
 ```shell
 proxify -response-match-replace-dsl "replace_regex(response, '^authentication failed$', 'authentication ok')"
+```
+
+### Reverse proxy mode
+
+For clients that cannot be pointed at a proxy (mobile apps, IoT, thick clients), `-reverse` forwards every request on the HTTP listener to one target. Point the client (or its DNS) at proxify. The listener accepts plain HTTP and TLS on the same port, using certificates from the proxify CA. Requests go through the usual filters, match-replace rules, upstream proxies and output.
+
+```shell
+proxify -ha 0.0.0.0:443 -reverse https://api.example.com
 ```
 
 ### Replay all traffic into burp
