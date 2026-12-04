@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -11,13 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/haxii/fastproxy/bufiopool"
-	"github.com/haxii/fastproxy/superproxy"
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
@@ -78,19 +78,17 @@ type Options struct {
 }
 
 type Proxy struct {
-	Dialer       *fastdialer.Dialer
-	options      *Options
-	logger       *logger.Logger
-	httpProxy    *martian.Proxy
-	socks5Proxy  *socks5.Server
-	socks5Tunnel *superproxy.SuperProxy
-	bufioPool    *bufiopool.Pool
-	tinyDNS      *tinydns.TinyDNS
-	rbHTTP       *rbtransport.RoundTransport
-	rbSOCKS5     *rbtransport.RoundTransport
-	proxifyMux   *http.ServeMux // serve banner page and static files
-	listenAddr   string
-	auth         *credentials
+	Dialer      *fastdialer.Dialer
+	options     *Options
+	logger      *logger.Logger
+	httpProxy   *martian.Proxy
+	socks5Proxy *socks5.Server
+	tinyDNS     *tinydns.TinyDNS
+	rbHTTP      *rbtransport.RoundTransport
+	rbSOCKS5    *rbtransport.RoundTransport
+	proxifyMux  *http.ServeMux // serve banner page and static files
+	listenAddr  string
+	auth        *credentials
 }
 
 func NewProxy(options *Options) (*Proxy, error) {
@@ -511,22 +509,6 @@ func (p *Proxy) Run() error {
 
 	// socks5 proxy
 	if p.socks5Proxy != nil {
-		if p.httpProxy != nil {
-			httpProxyIP, httpProxyPort, err := net.SplitHostPort(p.options.ListenAddrHTTP)
-			if err != nil {
-				return err
-			}
-			httpProxyPortUint, err := strconv.ParseUint(httpProxyPort, 10, 16)
-			if err != nil {
-				return err
-			}
-			p.socks5Tunnel, err = superproxy.NewSuperProxy(httpProxyIP, uint16(httpProxyPortUint), superproxy.ProxyTypeHTTP, p.authUser(), p.authPass(), "")
-			if err != nil {
-				return err
-			}
-			p.bufioPool = bufiopool.New(4096, 4096)
-		}
-
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -628,8 +610,67 @@ func needsHTTP1(req *http.Request) bool {
 	return len(conn) == 1 && !strings.EqualFold(conn[0], "close") && !strings.EqualFold(conn[0], "keep-alive")
 }
 
-func (p *Proxy) httpTunnelDialer(ctx context.Context, network, addr string) (net.Conn, error) {
-	return p.socks5Tunnel.MakeTunnel(nil, nil, p.bufioPool, addr)
+// httpTunnelDialer routes SOCKS5 connections through the HTTP listener with
+// CONNECT, so they get the same interception, rules and logging.
+func (p *Proxy) httpTunnelDialer(ctx context.Context, _, addr string) (net.Conn, error) {
+	if p.listenAddr == "" {
+		return nil, errors.New("the SOCKS5 listener needs the HTTP listener")
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", loopbackIfUnspecified(p.listenAddr))
+	if err != nil {
+		return nil, err
+	}
+	req := &http.Request{
+		Method: http.MethodConnect,
+		URL:    &url.URL{Opaque: addr},
+		Host:   addr,
+		Header: make(http.Header),
+	}
+	if p.auth != nil {
+		req.SetBasicAuth(p.auth.user, p.auth.pass)
+		req.Header.Set("Proxy-Authorization", req.Header.Get("Authorization"))
+		req.Header.Del("Authorization")
+	}
+	if err := req.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("HTTP listener refused CONNECT to %s: %s", addr, resp.Status)
+	}
+	return &bufferedConn{Conn: conn, r: br}, nil
+}
+
+// loopbackIfUnspecified turns a wildcard listen address into one that can be
+// dialed on every platform.
+func loopbackIfUnspecified(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return addr
+}
+
+// bufferedConn keeps bytes read past the CONNECT response.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufferedConn) Read(b []byte) (int, error) {
+	return c.r.Read(b)
 }
 
 func (p *Proxy) hijackNServe(req *http.Request, ctx *martian.Context) error {
