@@ -568,6 +568,10 @@ func (p *Proxy) setupHTTPProxy() error {
 	}
 	hp.SetDialContext(dialContextFunc)
 	hp.SetMITM(certs.GetMitMConfig())
+	// Response rules and callbacks need the whole body, so only stream without them.
+	hp.Miscellaneous.StreamChunkedResponses = len(p.options.ResponseDSL) == 0 &&
+		len(p.options.ResponseMatchReplaceDSL) == 0 &&
+		p.options.OnResponseCallback == nil
 	p.httpProxy = hp
 	return nil
 }
