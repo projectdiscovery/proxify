@@ -93,11 +93,12 @@ NETWORK:
    -r, -resolver string      Custom DNS resolvers to use (ip:port)
 
 PROXY:
-   -hp, -http-proxy string[]    Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)
-   -sp, -socks5-proxy string[]  Upstream SOCKS5 Proxies (eg socks5://proxy-ip:proxy-port)
-   -c int                       Number of requests before switching to the next upstream proxy (default 1)
-   -client-cert string          PEM client certificate presented to upstream servers that require mutual TLS
-   -client-key string           PEM private key for -client-cert
+   -hp, -http-proxy string[]       Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)
+   -sp, -socks5-proxy string[]     Upstream SOCKS5 Proxies (eg socks5://proxy-ip:proxy-port)
+   -c int                          Number of requests before switching to the next upstream proxy (default 1)
+   -client-cert string             PEM client certificate presented to upstream servers that require mutual TLS
+   -client-key string              PEM private key for -client-cert
+   -tlsi, -tls-impersonate string  TLS client hello sent to upstream servers (chrome, random, or ja3 full string)
 
 EXPORT:
    -max-size int  Max export data size (request/responses will be truncated) (default 9223372036854775807)

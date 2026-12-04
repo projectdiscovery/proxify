@@ -61,6 +61,7 @@ func NewRunner(options *Options) (*Runner, error) {
 		Allow:                       options.Allow,
 		Deny:                        options.Deny,
 		PassThrough:                 options.PassThrough,
+		TLSImpersonate:              options.TLSImpersonate,
 		ClientCert:                  options.ClientCert,
 		ClientKey:                   options.ClientKey,
 		Inspect:                     options.Inspect,
