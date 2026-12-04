@@ -315,6 +315,13 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		return p.options.OnResponseCallback(resp, ctx)
 	}
 
+	// The body of an upgrade response is the live connection: reading it for
+	// rules would block, and replacing it would break the relay.
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		_ = p.logger.LogResponse(resp, *userData)
+		return nil
+	}
+
 	p.decodeForResponseRules(resp)
 
 	boolSlice := []bool{}
@@ -539,7 +546,6 @@ func (p *Proxy) setupHTTPProxy() error {
 	hp := martian.NewProxy()
 	hp.Miscellaneous.SetH1ConnectionHeader = true
 	hp.Miscellaneous.StripProxyHeaders = p.auth == nil
-	hp.Miscellaneous.IgnoreWebSocketError = true
 	rt, err := p.getRoundTripper()
 	if err != nil {
 		return errkit.Wrap(err, "failed to setup transport")
