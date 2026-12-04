@@ -1,11 +1,14 @@
 package proxify
 
 import (
+	"bufio"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,5 +100,71 @@ func TestRewriteForReverse(t *testing.T) {
 	}
 	if req.Host != "api.example.com" {
 		t.Fatalf("Host = %s", req.Host)
+	}
+}
+
+// Reverse mode forwards to the target only: a client that names another host,
+// with CONNECT or an absolute URI, must not turn the listener into an open proxy.
+func TestReverseModeNeverReachesOtherHosts(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "target")
+	}))
+	defer target.Close()
+	var otherHits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		_, _ = io.WriteString(w, "other")
+	}))
+	defer other.Close()
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	addr := freeAddr(t)
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:  addr,
+		Reverse:         target.URL,
+		Verbosity:       types.VerbositySilent,
+		OutputDirectory: t.TempDir(),
+		Elastic:         &elastic.Options{},
+		Kafka:           &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p.Run() }()
+	waitListening(t, addr)
+	otherHost := other.Listener.Addr().String()
+
+	readBody := func(t *testing.T, br *bufio.Reader) string {
+		t.Helper()
+		res, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		body, _ := io.ReadAll(res.Body)
+		return string(body)
+	}
+
+	t.Run("absolute URI", func(t *testing.T) {
+		conn := dialProxy(t, addr)
+		_, _ = fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", otherHost, otherHost)
+		if got := readBody(t, bufio.NewReader(conn)); got != "target" {
+			t.Fatalf("body = %q, want target", got)
+		}
+	})
+	t.Run("CONNECT", func(t *testing.T) {
+		conn := dialProxy(t, addr)
+		br := bufio.NewReader(conn)
+		_, _ = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", otherHost, otherHost)
+		if res, err := http.ReadResponse(br, nil); err == nil && res.StatusCode == http.StatusOK {
+			_, _ = fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", otherHost)
+			if got := readBody(t, br); got != "target" {
+				t.Fatalf("body through the tunnel = %q, want target", got)
+			}
+		}
+	})
+	if n := otherHits.Load(); n != 0 {
+		t.Fatalf("a host other than the target was reached %d times", n)
 	}
 }
