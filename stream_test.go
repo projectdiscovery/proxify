@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/martian/v3"
 	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
@@ -63,5 +64,42 @@ func TestStreamingResponseReachesClientBeforeItEnds(t *testing.T) {
 	}
 	if line != "data: first\n" {
 		t.Fatalf("first line = %q", line)
+	}
+}
+
+func TestStreamingIsOffWhenResponseRulesNeedTheBody(t *testing.T) {
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(*Options)
+		stream bool
+	}{
+		{"no rules", func(*Options) {}, true},
+		{"response dsl", func(o *Options) { o.ResponseDSL = []string{"status_code == 200"} }, false},
+		{"response match replace", func(o *Options) { o.ResponseMatchReplaceDSL = []string{"replace(body, \"a\", \"b\")"} }, false},
+		{"response callback", func(o *Options) {
+			o.OnResponseCallback = func(*http.Response, *martian.Context) error { return nil }
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			options := &Options{
+				ListenAddrHTTP:  freeAddr(t),
+				Verbosity:       types.VerbositySilent,
+				OutputDirectory: t.TempDir(),
+				Elastic:         &elastic.Options{},
+				Kafka:           &kafka.Options{},
+			}
+			tc.mutate(options)
+			p, err := NewProxy(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.httpProxy.Miscellaneous.StreamChunkedResponses; got != tc.stream {
+				t.Fatalf("StreamChunkedResponses = %v, want %v", got, tc.stream)
+			}
+		})
 	}
 }
