@@ -387,7 +387,7 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 		m["request"] = fmt.Sprint(v)
 	}
 
-	reqbuffer := fmt.Sprint(m["request"])
+	reqbuffer := fitContentLength(string(reqdump), fmt.Sprint(m["request"]))
 	// lazy mode - epic level - rebuild
 	bf := bufio.NewReader(strings.NewReader(reqbuffer))
 	requestNew, err := http.ReadRequest(bf)
@@ -431,7 +431,7 @@ func (p *Proxy) MatchReplaceResponse(resp *http.Response) error {
 		m["response"] = fmt.Sprint(v)
 	}
 
-	respbuffer := fmt.Sprint(m["response"])
+	respbuffer := fitContentLength(string(respdump), fmt.Sprint(m["response"]))
 	// lazy mode - epic level - rebuild
 	bf := bufio.NewReader(strings.NewReader(respbuffer))
 	responseNew, err := http.ReadResponse(bf, resp.Request)
