@@ -53,20 +53,6 @@ func (p *Proxy) authorize(req *http.Request, ctx *martian.Context) bool {
 	return true
 }
 
-func (p *Proxy) authUser() string {
-	if p.auth == nil {
-		return ""
-	}
-	return p.auth.user
-}
-
-func (p *Proxy) authPass() string {
-	if p.auth == nil {
-		return ""
-	}
-	return p.auth.pass
-}
-
 func parseProxyAuthorization(header string) (user, pass string, ok bool) {
 	scheme, encoded, found := strings.Cut(header, " ")
 	if !found || !strings.EqualFold(scheme, "Basic") {
