@@ -68,6 +68,7 @@ type Options struct {
 	Deny                        []string
 	Allow                       []string
 	PassThrough                 []string
+	TLSImpersonate              string
 	ClientCert                  string
 	ClientKey                   string
 	Reverse                     string
@@ -594,6 +595,20 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 			return nil, errkit.Wrap(err, "could not load client certificate")
 		}
 		roundtrip.TLSClientConfig.Certificates = []tls.Certificate{cert}
+	}
+	if p.options.TLSImpersonate != "" {
+		strategy, identity, err := parseImpersonate(p.options.TLSImpersonate)
+		if err != nil {
+			return nil, err
+		}
+		// Go's transport only speaks HTTP/2 over *tls.Conn, so impersonated
+		// connections offer http/1.1 alone; the ALPN value does not change JA3.
+		roundtrip.ForceAttemptHTTP2 = false
+		tlsConfig := roundtrip.TLSClientConfig.Clone()
+		tlsConfig.NextProtos = []string{"http/1.1"}
+		roundtrip.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return p.Dialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, strategy, identity)
+		}
 	}
 	// the h2 transport rejects hop-by-hop Connection and Upgrade headers, so such requests stay on HTTP/1.1
 	h1 := roundtrip.Clone()

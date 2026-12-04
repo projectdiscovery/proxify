@@ -127,3 +127,34 @@ func TestRoundTripperRejectsUnreadableClientCertificate(t *testing.T) {
 		t.Fatal("missing client certificate files were accepted")
 	}
 }
+
+// An impersonated connection is dialed separately from the default transport
+// path, so it has to carry the client certificate as well.
+func TestImpersonatedRoundTripperPresentsClientCertificate(t *testing.T) {
+	certPath, keyPath, pool := writeClientCert(t)
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.TLS.PeerCertificates[0].Subject.CommonName)
+	}))
+	upstream.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool}
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	p := &Proxy{
+		options: &Options{ClientCert: certPath, ClientKey: keyPath, TLSImpersonate: "chrome"},
+		Dialer:  newTestDialer(t, nil),
+	}
+	rt, err := p.getRoundTripper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, upstream.URL, nil)
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != "proxify client" {
+		t.Fatalf("server saw client %q", body)
+	}
+}
