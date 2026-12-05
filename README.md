@@ -38,7 +38,7 @@ Additionally, a replay utility allows to import the dumped traffic (request/resp
  - TLS MITM support with client/server certificates
  - **HTTP** and **SOCKS5** support for upstream proxy
  - Traffic **Match/Filter and Replace** DSL support
- - Full traffic dump to file (request/responses)
+ - Full traffic dump to file (request/responses and WebSocket messages)
  - Native embedded DNS server
  - Plugin Support to decode specific protocols (e.g XMPP/SMTP/FTP/SSH/)
  - Proxify Traffic replay in Burp
@@ -212,6 +212,14 @@ proxify -store-response
 ```
 
 >Note: When using `-store-response` both jsonl and files are generated.
+
+**WebSocket messages**:
+
+Each message sent over a WebSocket connection is written to the JSONL or YAML output as its own record, after the `101` response that opened the connection. `direction` is `client` or `server`, text payloads are kept as is and other types are base64 encoded. Compressed messages (`permessage-deflate`) are decompressed first.
+
+```json
+{"timestamp":"2026-12-04T15:20:01+03:00","url":"http://127.0.0.1:8080/chat","websocket":{"direction":"client","type":"text","length":5,"payload":"hello"}}
+```
 
 ### Hostname mapping with Local DNS resolver
 

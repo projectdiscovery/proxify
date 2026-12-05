@@ -38,10 +38,22 @@ type HTTPTransaction struct {
 // it is a processed version of http transaction for logging
 // in more structured format than just raw bytes
 type HTTPRequestResponseLog struct {
-	Timestamp string        `json:"timestamp,omitempty"`
-	URL       string        `json:"url,omitempty"`
-	Request   *HTTPRequest  `json:"request,omitempty"`
-	Response  *HTTPResponse `json:"response,omitempty"`
+	Timestamp string            `json:"timestamp,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Request   *HTTPRequest      `json:"request,omitempty"`
+	Response  *HTTPResponse     `json:"response,omitempty"`
+	WebSocket *WebSocketMessage `json:"websocket,omitempty"`
+}
+
+// WebSocketMessage is one message relayed over an upgraded connection.
+type WebSocketMessage struct {
+	// Direction is "client" for messages sent to the server, "server" otherwise.
+	Direction string `json:"direction"`
+	Type      string `json:"type"`
+	// Length is the full payload size; Payload may be truncated.
+	Length int `json:"length"`
+	// Payload holds text as is and other types base64 encoded.
+	Payload string `json:"payload,omitempty"`
 }
 
 // HTTPRequest is a struct for http request
