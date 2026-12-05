@@ -62,6 +62,7 @@ func TestWebSocketUpgradeThroughProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() { _ = p.Run() }()
+	t.Cleanup(p.Stop)
 	waitListening(t, addr)
 
 	t.Run("ws", func(t *testing.T) {
