@@ -14,7 +14,7 @@ require (
 	github.com/projectdiscovery/goflags v0.2.3
 	github.com/projectdiscovery/gologger v1.1.77
 	github.com/projectdiscovery/govaluate v0.0.0-20260729205521-4c61bf19382e
-	github.com/projectdiscovery/martian/v3 v3.0.0-20261204104746-70f38025a75a
+	github.com/projectdiscovery/martian/v3 v3.0.0-20261204150031-45d7b459fe07
 	github.com/projectdiscovery/roundrobin v0.0.7
 	github.com/projectdiscovery/tinydns v0.0.113
 	github.com/projectdiscovery/utils v0.11.16
