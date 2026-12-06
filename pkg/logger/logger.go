@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/asaskevich/govalidator"
@@ -56,6 +57,10 @@ type Logger struct {
 	sWriter    OutputFileWriter // sWriter is the structured writer
 	harLogger  *har.Logger
 	writeDone  chan struct{}
+
+	// WebSocket relays outlive their request and may log after Close.
+	closeMu sync.RWMutex
+	closed  bool
 }
 
 // NewLogger instance
@@ -126,6 +131,7 @@ type logTransaction struct {
 	types.HTTPTransaction
 	requestBody, responseBody *bodyCapture
 	martianID                 string
+	webSocket                 *types.HTTPRequestResponseLog
 }
 
 type requestBodyKey struct{}
@@ -162,6 +168,27 @@ func (l *Logger) LogRequest(req *http.Request, userdata types.UserData) error {
 	}
 
 	return nil
+}
+
+// LogWebSocketMessage records one message relayed on the upgraded connection
+// that started with the request to url.
+func (l *Logger) LogWebSocketMessage(url string, userdata types.UserData, msg types.WebSocketMessage) {
+	if userdata.Match != nil && !*userdata.Match {
+		return
+	}
+	if len(msg.Payload) > maxLoggedResponseBody {
+		msg.Payload = msg.Payload[:maxLoggedResponseBody]
+	}
+	l.closeMu.RLock()
+	defer l.closeMu.RUnlock()
+	if l.closed {
+		return
+	}
+	l.asyncqueue <- logTransaction{webSocket: &types.HTTPRequestResponseLog{
+		Timestamp: time.Now().Format(time.RFC3339),
+		URL:       url,
+		WebSocket: &msg,
+	}}
 }
 
 // LogResponse and user data
@@ -232,6 +259,14 @@ func (l *Logger) writeHAR(transaction logTransaction, httpData types.HTTPTransac
 // AsyncWrite data
 func (l *Logger) AsyncWrite() {
 	for transaction := range l.asyncqueue {
+		if transaction.webSocket != nil {
+			if l.sWriter != nil {
+				if err := l.sWriter.Write(transaction.webSocket); err != nil {
+					gologger.Warning().Msgf("Error while logging: %s", err)
+				}
+			}
+			continue
+		}
 		httpData := transaction.HTTPTransaction
 		if transaction.requestBody != nil {
 			body, trailer, err := transaction.requestBody.snapshot()
@@ -354,6 +389,9 @@ func (l *Logger) AsyncWrite() {
 
 // Close logger instance
 func (l *Logger) Close() {
+	l.closeMu.Lock()
+	l.closed = true
+	l.closeMu.Unlock()
 	close(l.asyncqueue)
 	if l.writeDone != nil {
 		<-l.writeDone

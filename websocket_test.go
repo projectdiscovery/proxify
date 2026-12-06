@@ -2,12 +2,16 @@ package proxify
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -60,6 +64,7 @@ func TestWebSocketUpgradeThroughProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() { _ = p.Run() }()
+	t.Cleanup(p.Stop)
 	waitListening(t, addr)
 
 	t.Run("ws", func(t *testing.T) {
@@ -116,5 +121,74 @@ func assertUpgradeEcho(t *testing.T, conn net.Conn, target, host string) {
 		if string(got) != msg {
 			t.Fatalf("echo = %q, want %q", got, msg)
 		}
+	}
+}
+
+func TestWebSocketMessagesAreLogged(t *testing.T) {
+	upstream := httptest.NewServer(upgradeEchoHandler())
+	defer upstream.Close()
+
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	addr := freeAddr(t)
+	out := filepath.Join(t.TempDir(), "logs.jsonl")
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:  addr,
+		Verbosity:       types.VerbositySilent,
+		OutputDirectory: t.TempDir(),
+		OutputFile:      out,
+		OutputFormat:    "jsonl",
+		Elastic:         &elastic.Options{},
+		Kafka:           &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p.Run() }()
+	waitListening(t, addr)
+
+	conn := dialProxy(t, addr)
+	_, _ = fmt.Fprintf(conn, "GET %s/ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", upstream.URL, upstream.Listener.Addr())
+	br := bufio.NewReader(conn)
+	if _, err := http.ReadResponse(br, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A masked text frame carrying "hello"; the echo server sends it back.
+	key := []byte{1, 2, 3, 4}
+	frame := []byte{0x81, 0x80 | 5}
+	frame = append(frame, key...)
+	for i, c := range []byte("hello") {
+		frame = append(frame, c^key[i%4])
+	}
+	if _, err := conn.Write(frame); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(br, make([]byte, len(frame))); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	time.Sleep(200 * time.Millisecond)
+	p.Stop()
+
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var record types.HTTPRequestResponseLog
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		if ws := record.WebSocket; ws != nil {
+			if ws.Type != "text" || ws.Payload != "hello" || ws.Length != 5 || record.URL != upstream.URL+"/ws" {
+				t.Fatalf("unexpected record: %s", line)
+			}
+			seen[ws.Direction] = true
+		}
+	}
+	if !seen["client"] || !seen["server"] {
+		t.Fatalf("logged directions = %v, want client and server\n%s", seen, data)
 	}
 }

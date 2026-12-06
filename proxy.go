@@ -328,6 +328,7 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 	// rules would block, and replacing it would break the relay.
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		_ = p.logger.LogResponse(resp, *userData)
+		p.tapWebSocket(resp, *userData)
 		return nil
 	}
 
