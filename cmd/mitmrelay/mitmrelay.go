@@ -69,7 +69,7 @@ func main() {
 	flag.StringVar(&options.ClientKey, "client-key", "", "Relay => Server Key File")
 	flag.StringVar(&options.DNSFallbackResolver, "resolver-addr", "", "Listen DNS Ip and port (ip:port)")
 	flag.StringVar(&options.ListenDNSAddr, "dns-addr", ":5353", "Listen DNS Ip and port (ip:port)")
-	flag.StringVar(&options.DNSMapping, "dns-mapping", "", "DNS A mapping (eg domain:ip,domain:ip,..)")
+	flag.StringVar(&options.DNSMapping, "dns-mapping", "", "DNS mapping, IPv4 or IPv6 (eg domain:ip,domain:ip,..)")
 	flag.IntVar(&options.Timeout, "timeout", 180, "Connection Timeout In Seconds")
 	flag.StringVar(&options.RequestMatchReplaceDSL, "request-match-replace-dsl", "", "Request Match-Replace DSL")
 	flag.StringVar(&options.ResponseMatchReplaceDSL, "response-match-replace-dsl", "", "Request Match-Replace DSL")

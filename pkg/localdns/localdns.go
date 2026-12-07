@@ -88,14 +88,14 @@ func parseMapping(dnsMap string) map[string]*tinydns.DnsRecord {
 }
 
 // aRecords returns the A-only part of records. tinydns only answers mapped
-// A queries, so domains without IPv4 addresses are left out and resolved
-// upstream.
+// A queries, and AAAA answers are served by aaaaReply. Every mapped domain is
+// kept, with an empty A list when it has no IPv4 address, so tinydns answers
+// A queries for IPv6-only names with an empty authoritative reply instead of
+// forwarding them upstream and leaking an unmapped IPv4 address.
 func aRecords(records map[string]*tinydns.DnsRecord) map[string]*tinydns.DnsRecord {
-	aOnly := make(map[string]*tinydns.DnsRecord)
+	aOnly := make(map[string]*tinydns.DnsRecord, len(records))
 	for domain, record := range records {
-		if len(record.A) > 0 {
-			aOnly[domain] = &tinydns.DnsRecord{A: record.A}
-		}
+		aOnly[domain] = &tinydns.DnsRecord{A: record.A}
 	}
 	return aOnly
 }
