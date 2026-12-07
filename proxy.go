@@ -24,13 +24,13 @@ import (
 	"github.com/projectdiscovery/martian/v3"
 	martianlog "github.com/projectdiscovery/martian/v3/log"
 	"github.com/projectdiscovery/proxify/pkg/certs"
+	"github.com/projectdiscovery/proxify/pkg/localdns"
 	"github.com/projectdiscovery/proxify/pkg/logger"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
 	"github.com/projectdiscovery/proxify/pkg/util"
 	rbtransport "github.com/projectdiscovery/roundrobin/transport"
-	"github.com/projectdiscovery/tinydns"
 	"github.com/projectdiscovery/utils/errkit"
 	readerUtil "github.com/projectdiscovery/utils/reader"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -85,7 +85,7 @@ type Proxy struct {
 	logger      *logger.Logger
 	httpProxy   *martian.Proxy
 	socks5Proxy *socks5.Server
-	tinyDNS     *tinydns.TinyDNS
+	dnsServer   *localdns.Server
 	rbHTTP      *rbtransport.RoundTransport
 	rbSOCKS5    *rbtransport.RoundTransport
 	proxifyMux  *http.ServeMux // serve banner page and static files
@@ -126,7 +126,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		Kafka:        options.Kafka,
 	})
 
-	var tDNS *tinydns.TinyDNS
+	var tDNS *localdns.Server
 
 	fastdialerOptions := fastdialer.DefaultOptions
 	fastdialerOptions.EnableFallback = true
@@ -143,20 +143,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		case "::":
 			host = "::1"
 		}
-		dnsMapping := make(map[string]*tinydns.DnsRecord)
-		for _, record := range strings.Split(options.DNSMapping, ",") {
-			data := strings.Split(record, ":")
-			if len(data) != 2 {
-				continue
-			}
-			dnsMapping[data[0]] = &tinydns.DnsRecord{A: []string{data[1]}}
-		}
-		tDNS, err = tinydns.New(&tinydns.Options{
-			ListenAddress:   options.ListenDNSAddr,
-			Net:             "udp",
-			UpstreamServers: []string{options.DNSFallbackResolver},
-			DnsRecords:      dnsMapping,
-		})
+		tDNS, err = localdns.New(options.ListenDNSAddr, options.DNSFallbackResolver, options.DNSMapping)
 		if err != nil {
 			return nil, err
 		}
@@ -211,7 +198,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		logger:     logger,
 		options:    options,
 		Dialer:     dialer,
-		tinyDNS:    tDNS,
+		dnsServer:  tDNS,
 		rbHTTP:     rbHTTP,
 		rbSOCKS5:   rbSOCKS5,
 		proxifyMux: pMux,
@@ -496,11 +483,11 @@ func (p *Proxy) MatchReplaceResponse(resp *http.Response) error {
 func (p *Proxy) Run() error {
 	var wg sync.WaitGroup
 
-	if p.tinyDNS != nil {
+	if p.dnsServer != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := p.tinyDNS.Run(); err != nil {
+			if err := p.dnsServer.Run(); err != nil {
 				gologger.Warning().Msgf("Could not start dns server: %s\n", err)
 			}
 		}()

@@ -1,4 +1,4 @@
-package main
+package localdns
 
 import (
 	"net"
@@ -9,7 +9,7 @@ import (
 )
 
 func TestParseDNSMapping(t *testing.T) {
-	records := parseDNSMapping(" www.example.com:192.168.1.1 , v6.example.com:2001:db8::1,bad,x:notip,,multi.example.com:10.0.0.1,multi.example.com:10.0.0.2")
+	records := parseMapping(" www.example.com:192.168.1.1 , v6.example.com:2001:db8::1,bad,x:notip,,multi.example.com:10.0.0.1,multi.example.com:10.0.0.2")
 	if len(records) != 3 {
 		t.Fatalf("got %d records, want 3: %v", len(records), records)
 	}
@@ -26,7 +26,7 @@ func TestParseDNSMapping(t *testing.T) {
 }
 
 func TestARecordsExcludesIPv6(t *testing.T) {
-	records := parseDNSMapping("v4.example.com:10.0.0.1,dual.example.com:10.0.0.2,dual.example.com:2001:db8::2,v6.example.com:2001:db8::1")
+	records := parseMapping("v4.example.com:10.0.0.1,dual.example.com:10.0.0.2,dual.example.com:2001:db8::2,v6.example.com:2001:db8::1")
 	aOnly := aRecords(records)
 	if len(aOnly) != 2 {
 		t.Fatalf("got %d records, want 2: %v", len(aOnly), aOnly)
@@ -41,7 +41,7 @@ func TestARecordsExcludesIPv6(t *testing.T) {
 }
 
 func TestAAAAReply(t *testing.T) {
-	records := parseDNSMapping("v4.example.com:10.0.0.1,dual.example.com:10.0.0.2,dual.example.com:2001:db8::2,v6.example.com:2001:db8::1")
+	records := parseMapping("v4.example.com:10.0.0.1,dual.example.com:10.0.0.2,dual.example.com:2001:db8::2,v6.example.com:2001:db8::1")
 
 	for _, name := range []string{"v6.example.com", "dual.example.com"} {
 		req := new(dns.Msg)
