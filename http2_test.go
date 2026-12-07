@@ -359,3 +359,99 @@ func TestHTTP2ClientsAreIntercepted(t *testing.T) {
 		t.Fatalf("logged %d HTTP/2 exchanges, want 2\n%s", logged, data)
 	}
 }
+
+// A bidirectional stream, as gRPC uses: the client waits for each reply
+// before sending more, so the request body is still open while the response
+// is under way.
+func TestHTTP2BidirectionalStream(t *testing.T) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		buf := make([]byte, 64)
+		for {
+			n, err := r.Body.Read(buf)
+			if n > 0 {
+				_, _ = w.Write(buf[:n])
+				w.(http.Flusher).Flush()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	addr := freeAddr(t)
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:  addr,
+		Verbosity:       types.VerbositySilent,
+		OutputDirectory: t.TempDir(),
+		OutputFile:      filepath.Join(t.TempDir(), "logs.jsonl"),
+		OutputFormat:    "jsonl",
+		Elastic:         &elastic.Options{},
+		Kafka:           &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p.Run() }()
+	t.Cleanup(p.Stop)
+	waitListening(t, addr)
+
+	ca, err := certs.GetRawCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca.Bytes())
+	tr := &http.Transport{
+		Proxy:             http.ProxyURL(&url.URL{Scheme: "http", Host: addr}),
+		TLSClientConfig:   &tls.Config{RootCAs: roots},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
+
+	body, send := io.Pipe()
+	defer func() { _ = send.Close() }()
+	req, err := http.NewRequest(http.MethodPost, upstream.URL+"/stream", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		res *http.Response
+		err error
+	}
+	started := make(chan result, 1)
+	go func() {
+		res, err := tr.RoundTrip(req)
+		started <- result{res, err}
+	}()
+	go func() { _, _ = io.WriteString(send, "ping") }()
+
+	var res *http.Response
+	select {
+	case r := <-started:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		res = r.res
+	case <-time.After(5 * time.Second):
+		t.Fatal("no response while the request body was still open")
+	}
+	defer func() { _ = res.Body.Close() }()
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(res.Body, got); err != nil || string(got) != "ping" {
+		t.Fatalf("echo = %q, %v", got, err)
+	}
+	if _, err := io.WriteString(send, "pong"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(res.Body, got); err != nil || string(got) != "pong" {
+		t.Fatalf("second echo = %q, %v", got, err)
+	}
+}
