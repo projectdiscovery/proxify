@@ -9,7 +9,7 @@ require (
 	github.com/goccy/go-yaml v1.11.3
 	github.com/miekg/dns v1.1.72
 	github.com/pkg/errors v0.9.1
-	github.com/projectdiscovery/dsl v0.9.5
+	github.com/projectdiscovery/dsl v0.9.6
 	github.com/projectdiscovery/fastdialer v0.6.5
 	github.com/projectdiscovery/goflags v0.2.3
 	github.com/projectdiscovery/gologger v1.1.77
@@ -17,7 +17,7 @@ require (
 	github.com/projectdiscovery/martian/v3 v3.0.0-20261204150031-45d7b459fe07
 	github.com/projectdiscovery/roundrobin v0.0.7
 	github.com/projectdiscovery/tinydns v0.0.113
-	github.com/projectdiscovery/utils v0.11.16
+	github.com/projectdiscovery/utils v0.11.17
 	github.com/stretchr/testify v1.12.1
 	github.com/things-go/go-socks5 v0.0.5
 	golang.org/x/net v0.63.0
@@ -49,7 +49,7 @@ require (
 	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
 	github.com/projectdiscovery/jarm-go v0.0.0-20260910160638-430e2bae86f6 // indirect
 	github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582 // indirect
-	github.com/projectdiscovery/wappalyzergo v0.3.11 // indirect
+	github.com/projectdiscovery/wappalyzergo v0.3.12 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.3 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/tklauser/go-sysconf v0.3.16 // indirect
@@ -114,7 +114,7 @@ require (
 	github.com/pierrec/lz4/v4 v4.1.33 // indirect
 	github.com/projectdiscovery/blackrock v0.0.4 // indirect
 	github.com/projectdiscovery/gostruct v0.0.2 // indirect
-	github.com/projectdiscovery/hmap v0.0.106 // indirect
+	github.com/projectdiscovery/hmap v0.0.107 // indirect
 	github.com/projectdiscovery/mapcidr v1.1.97 // indirect
 	github.com/projectdiscovery/networkpolicy v0.1.60 // indirect
 	github.com/projectdiscovery/retryabledns v1.0.121 // indirect
