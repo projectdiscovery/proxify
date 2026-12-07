@@ -1,7 +1,10 @@
 package proxify
 
 import (
+	"bytes"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -272,5 +275,87 @@ func TestRoundTripperDialsThroughProxyDialer(t *testing.T) {
 			_ = resp.Body.Close()
 			t.Errorf("%s: denied address was dialed", name)
 		}
+	}
+}
+
+func TestHTTP2ClientsAreIntercepted(t *testing.T) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "hello from upstream")
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	addr := freeAddr(t)
+	out := filepath.Join(t.TempDir(), "logs.jsonl")
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:          addr,
+		Auth:                    "user:secret",
+		ResponseMatchReplaceDSL: []string{`replace(response, "upstream", "proxify")`},
+		Verbosity:               types.VerbositySilent,
+		OutputDirectory:         t.TempDir(),
+		OutputFile:              out,
+		OutputFormat:            "jsonl",
+		Elastic:                 &elastic.Options{},
+		Kafka:                   &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p.Run() }()
+	waitListening(t, addr)
+
+	ca, err := certs.GetRawCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca.Bytes())
+	tr := &http.Transport{
+		// Credentials go on CONNECT only; streams rely on the connection.
+		Proxy:             http.ProxyURL(&url.URL{Scheme: "http", User: url.UserPassword("user", "secret"), Host: addr}),
+		TLSClientConfig:   &tls.Config{RootCAs: roots},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+
+	for i := 0; i < 2; i++ {
+		res, err := client.Get(upstream.URL + "/h2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.ProtoMajor != 2 || res.StatusCode != http.StatusOK || string(body) != "hello from proxify" {
+			t.Fatalf("got %s %d %q, want HTTP/2 200 with the rule applied", res.Proto, res.StatusCode, body)
+		}
+	}
+	tr.CloseIdleConnections()
+	time.Sleep(200 * time.Millisecond)
+	p.Stop()
+
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var record types.HTTPRequestResponseLog
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		if record.URL == upstream.URL+"/h2" && record.Response != nil {
+			logged++
+		}
+	}
+	if logged != 2 {
+		t.Fatalf("logged %d HTTP/2 exchanges, want 2\n%s", logged, data)
 	}
 }

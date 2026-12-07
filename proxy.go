@@ -297,8 +297,8 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		userData = &types.UserData{}
 	}
 	userData.HasResponse = true
-	// The client side speaks HTTP/1.x even when upstream answered over HTTP/2.
-	// Deferred so the logs keep the protocol the server actually used.
+	// HTTP/1.x clients need an HTTP/1.x response even when upstream answered
+	// over HTTP/2. Deferred so the logs keep the protocol the server used.
 	defer matchClientProto(resp)
 
 	// if content-length is zero and remove header
@@ -359,7 +359,7 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 }
 
 func matchClientProto(resp *http.Response) {
-	if resp.ProtoMajor < 2 || resp.Request == nil {
+	if resp.ProtoMajor < 2 || resp.Request == nil || resp.Request.ProtoMajor >= 2 {
 		return
 	}
 	resp.Proto = resp.Request.Proto
@@ -556,6 +556,7 @@ func (p *Proxy) setupHTTPProxy() error {
 	}
 	hp.SetDialContext(dialContextFunc)
 	hp.SetMITM(certs.GetMitMConfig())
+	hp.Miscellaneous.InterceptHTTP2 = true
 	// Response rules and callbacks need the whole body, so only stream without them.
 	hp.Miscellaneous.StreamChunkedResponses = len(p.options.ResponseDSL) == 0 &&
 		len(p.options.ResponseMatchReplaceDSL) == 0 &&
