@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 )
 
 func TestLoadCACreatesMissingConfigDir(t *testing.T) {
@@ -34,28 +36,38 @@ func TestDialerResolvesThroughDNSListener(t *testing.T) {
 			_ = pc.Close()
 			addr := fmt.Sprintf(form, port)
 
-			dns, err := startDNS(addr)
+			server, err := startDNS(addr)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(dns.Close)
+			t.Cleanup(server.Close)
+
+			// The server starts in the background, and the dialer caches a failed
+			// lookup, so wait until it answers before using the dialer.
+			resolver, err := localResolver(addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := new(dns.Msg).SetQuestion("ready.example.", dns.TypeA)
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				if _, err := dns.Exchange(query, resolver); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("DNS listener at %s did not start", addr)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+
 			dialer, err := newDialer(addr)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(dialer.Close)
-
-			// The server starts in the background.
-			deadline := time.Now().Add(3 * time.Second)
-			for {
-				data, err := dialer.GetDNSData("replayed.example")
-				if err == nil && slices.Contains(data.A, "127.0.0.1") {
-					return
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("lookup through the DNS listener at %s: %v %v", addr, data, err)
-				}
-				time.Sleep(50 * time.Millisecond)
+			data, err := dialer.GetDNSData("replayed.example")
+			if err != nil || !slices.Contains(data.A, "127.0.0.1") {
+				t.Fatalf("lookup through the DNS listener at %s: %v %v", addr, data, err)
 			}
 		})
 	}
