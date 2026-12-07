@@ -276,7 +276,7 @@ func TestProxyDNSMapping(t *testing.T) {
 			defer func() { _ = pc.Close() }()
 			p, err := NewProxy(&Options{
 				ListenDNSAddr: pc.LocalAddr().String(),
-				DNSMapping:    "proxify-mapping.test:192.0.2.123",
+				DNSMapping:    "proxify-mapping.test:192.0.2.123, proxify-v6.test:2001:db8::123",
 				Elastic:       &elastic.Options{},
 				Kafka:         &kafka.Options{},
 			})
@@ -285,8 +285,8 @@ func TestProxyDNSMapping(t *testing.T) {
 			}
 			defer p.Stop()
 			defer p.Dialer.Close()
-			defer p.tinyDNS.Close()
-			server := &dns.Server{PacketConn: pc, Handler: p.tinyDNS}
+			defer p.dnsServer.Close()
+			server := &dns.Server{PacketConn: pc, Handler: p.dnsServer}
 			started := make(chan struct{})
 			server.NotifyStartedFunc = func() { close(started) }
 			go func() { _ = server.ActivateAndServe() }()
@@ -298,6 +298,13 @@ func TestProxyDNSMapping(t *testing.T) {
 			}
 			if len(data.A) != 1 || data.A[0] != "192.0.2.123" {
 				t.Fatalf("mapped A records = %v, want [192.0.2.123]", data.A)
+			}
+			data, err = p.Dialer.GetDNSData("proxify-v6.test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data.AAAA) != 1 || data.AAAA[0] != "2001:db8::123" {
+				t.Fatalf("mapped AAAA records = %v, want [2001:db8::123]", data.AAAA)
 			}
 		})
 	}
