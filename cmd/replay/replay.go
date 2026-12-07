@@ -124,7 +124,6 @@ func main() {
 	}
 }
 
-// loadCA loads the proxify CA from configDir, creating the folder if needed
 // newDialer resolves every name through the DNS server listening on dnsAddr.
 func newDialer(dnsAddr string) (*fastdialer.Dialer, error) {
 	resolver, err := localResolver(dnsAddr)
@@ -171,6 +170,7 @@ func startDNS(addr string) (*tinydns.TinyDNS, error) {
 	return server, nil
 }
 
+// loadCA loads the proxify CA from configDir, creating the folder if needed
 func loadCA(configDir string) error {
 	_ = os.MkdirAll(configDir, permissionutil.ConfigFolderPermission)
 	return certs.LoadCerts(configDir)

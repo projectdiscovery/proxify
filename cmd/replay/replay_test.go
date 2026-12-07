@@ -26,7 +26,7 @@ func TestLoadCACreatesMissingConfigDir(t *testing.T) {
 }
 
 func TestDialerResolvesThroughDNSListener(t *testing.T) {
-	for _, form := range []string{"127.0.0.1:%d", ":%d"} {
+	for _, form := range []string{"127.0.0.1:%d", ":%d", "0.0.0.0:%d", "[::]:%d"} {
 		t.Run(form, func(t *testing.T) {
 			pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 			if err != nil {
@@ -70,5 +70,27 @@ func TestDialerResolvesThroughDNSListener(t *testing.T) {
 				t.Fatalf("lookup through the DNS listener at %s: %v %v", addr, data, err)
 			}
 		})
+	}
+}
+
+func TestLocalResolver(t *testing.T) {
+	tests := map[string]string{
+		"127.0.0.1:5353": "127.0.0.1:5353",
+		"10.1.2.3:5353":  "10.1.2.3:5353",
+		":5353":          "127.0.0.1:5353",
+		"0.0.0.0:5353":   "127.0.0.1:5353",
+		"[::]:5353":      "127.0.0.1:5353",
+		"[::1]:5353":     "[::1]:5353",
+	}
+	for in, want := range tests {
+		t.Run(in, func(t *testing.T) {
+			got, err := localResolver(in)
+			if err != nil || got != want {
+				t.Fatalf("localResolver(%q) = %q, %v; want %q", in, got, err, want)
+			}
+		})
+	}
+	if _, err := localResolver("5353"); err == nil {
+		t.Fatal("expected an error for an address without a port separator")
 	}
 }
