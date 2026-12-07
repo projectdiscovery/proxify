@@ -62,10 +62,7 @@ func main() {
 		gologger.Fatal().Msgf("%s\n", err)
 	}
 
-	dialerOpts := fastdialer.DefaultOptions
-	dialerOpts.MaxRetries = 1
-	dialerOpts.BaseResolvers = []string{"127.0.0.1" + options.DNSListenerAddress}
-	dialer, err := fastdialer.NewDialer(dialerOpts)
+	dialer, err := newDialer(options.DNSListenerAddress)
 	if err != nil {
 		gologger.Fatal().Msgf("%s\n", err)
 	}
@@ -84,20 +81,9 @@ func main() {
 		}
 	}()
 
-	// dns server
-	var domainsToAddresses = map[string]*tinydns.DnsRecord{
-		"*": {A: []string{"127.0.0.1"}},
+	if _, err := startDNS(options.DNSListenerAddress); err != nil {
+		gologger.Fatal().Msgf("Could not create dns server: %s\n", err)
 	}
-	tinydns, _ := tinydns.New(&tinydns.Options{
-		ListenAddress: options.DNSListenerAddress,
-		Net:           "udp",
-		DnsRecords:    domainsToAddresses,
-	})
-	go func() {
-		if err := tinydns.Run(); err != nil {
-			gologger.Fatal().Msgf("Could not serve dns: %s\n", err)
-		}
-	}()
 
 	// http server
 	http.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
@@ -139,6 +125,52 @@ func main() {
 }
 
 // loadCA loads the proxify CA from configDir, creating the folder if needed
+// newDialer resolves every name through the DNS server listening on dnsAddr.
+func newDialer(dnsAddr string) (*fastdialer.Dialer, error) {
+	resolver, err := localResolver(dnsAddr)
+	if err != nil {
+		return nil, err
+	}
+	opts := fastdialer.DefaultOptions
+	opts.MaxRetries = 1
+	opts.BaseResolvers = []string{resolver}
+	return fastdialer.NewDialer(opts)
+}
+
+// localResolver turns a listen address, which may leave the host out or use
+// a wildcard, into one a client can send queries to.
+func localResolver(listenAddr string) (string, error) {
+	host, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return "", err
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+// startDNS serves DNS on addr, answering 127.0.0.1 for every name so replayed
+// requests reach the local HTTP server.
+func startDNS(addr string) (*tinydns.TinyDNS, error) {
+	server, err := tinydns.New(&tinydns.Options{
+		ListenAddress: addr,
+		Net:           "udp",
+		DnsRecords: map[string]*tinydns.DnsRecord{
+			"*": {A: []string{"127.0.0.1"}},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		if err := server.Run(); err != nil {
+			gologger.Fatal().Msgf("Could not serve dns: %s\n", err)
+		}
+	}()
+	return server, nil
+}
+
 func loadCA(configDir string) error {
 	_ = os.MkdirAll(configDir, permissionutil.ConfigFolderPermission)
 	return certs.LoadCerts(configDir)
