@@ -38,7 +38,7 @@ Additionally, a replay utility allows to import the dumped traffic (request/resp
  - TLS MITM support with client/server certificates
  - **HTTP** and **SOCKS5** support for upstream proxy
  - Traffic **Match/Filter and Replace** DSL support
- - Full traffic dump to file (request/responses and WebSocket messages)
+ - Full traffic dump to file (request/responses, WebSocket and gRPC messages)
  - Native embedded DNS server
  - Plugin Support to decode specific protocols (e.g XMPP/SMTP/FTP/SSH/)
  - Proxify Traffic replay in Burp
@@ -219,6 +219,14 @@ Each message sent over a WebSocket connection is written to the JSONL or YAML ou
 
 ```json
 {"timestamp":"2026-12-04T15:20:01+03:00","url":"http://127.0.0.1:8080/chat","websocket":{"direction":"client","type":"text","length":5,"payload":"hello"}}
+```
+
+**gRPC messages**:
+
+Each message of a gRPC call is also written as its own record, after the request or response it belongs to. `direction` is `client` or `server` and `payload` is the base64 encoded protobuf message, decompressed first when it was sent with gzip. Messages over 1 MB are recorded with their `length` and `"truncated": true`.
+
+```json
+{"timestamp":"2026-12-07T19:00:01+03:00","url":"https://127.0.0.1:50051/helloworld.Greeter/SayHello","grpc":{"direction":"client","length":7,"payload":"CgVoZWxsbw=="}}
 ```
 
 ### Hostname mapping with Local DNS resolver

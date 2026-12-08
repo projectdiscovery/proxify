@@ -43,6 +43,7 @@ type HTTPRequestResponseLog struct {
 	Request   *HTTPRequest      `json:"request,omitempty"`
 	Response  *HTTPResponse     `json:"response,omitempty"`
 	WebSocket *WebSocketMessage `json:"websocket,omitempty"`
+	GRPC      *GRPCMessage      `json:"grpc,omitempty"`
 }
 
 // WebSocketMessage is one message relayed over an upgraded connection.
@@ -53,6 +54,20 @@ type WebSocketMessage struct {
 	// Length is the full payload size; Payload may be truncated.
 	Length int `json:"length"`
 	// Payload holds text as is and other types base64 encoded.
+	Payload string `json:"payload,omitempty"`
+}
+
+// GRPCMessage is one message of a gRPC call.
+type GRPCMessage struct {
+	// Direction is "client" for messages sent to the server, "server" otherwise.
+	Direction string `json:"direction"`
+	// Length is the full payload size; Payload may be truncated.
+	Length int `json:"length"`
+	// Compressed is set when the payload could not be decompressed.
+	Compressed bool `json:"compressed,omitempty"`
+	// Truncated is set when the message was too large to decode.
+	Truncated bool `json:"truncated,omitempty"`
+	// Payload is the base64 encoded message.
 	Payload string `json:"payload,omitempty"`
 }
 
