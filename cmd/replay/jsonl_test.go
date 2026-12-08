@@ -58,7 +58,8 @@ func TestReplayJSONL(t *testing.T) {
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("server received %q, want %q", got, want)
 	}
-	if lines := strings.Count(out.String(), "418"); lines != 2 {
+	// Counting the bare status would also match a port such as 41837.
+	if lines := strings.Count(out.String(), "[418]"); lines != 2 {
 		t.Fatalf("output %q, want two 418 lines", out.String())
 	}
 }
