@@ -179,7 +179,6 @@ func (l *Logger) LogWebSocketMessage(url string, userdata types.UserData, msg ty
 
 // LogGRPCMessage records one message of the gRPC call to url.
 func (l *Logger) LogGRPCMessage(url string, userdata types.UserData, msg types.GRPCMessage) {
-	msg.Payload = truncate(msg.Payload)
 	l.logMessage(userdata, &types.HTTPRequestResponseLog{URL: url, GRPC: &msg})
 }
 

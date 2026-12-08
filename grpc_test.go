@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,8 +79,11 @@ func TestGRPCMessagesAreLogged(t *testing.T) {
 	}
 	defer tr.CloseIdleConnections()
 
+	large := strings.Repeat("a", 4000)
+	reqBody := append(grpcFrame("one"), grpcFrame("two")...)
+	reqBody = append(reqBody, grpcFrame(large)...)
 	target := upstream.URL + "/test.Echo/Say"
-	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(append(grpcFrame("one"), grpcFrame("two")...)))
+	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(reqBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,14 +115,17 @@ func TestGRPCMessagesAreLogged(t *testing.T) {
 			t.Fatalf("%v: %s", err, line)
 		}
 		if m := record.GRPC; m != nil {
-			payload, _ := base64.StdEncoding.DecodeString(m.Payload)
-			if record.URL != target || m.Length != len(payload) {
+			payload, err := base64.StdEncoding.DecodeString(m.Payload)
+			if err != nil {
+				t.Fatalf("invalid base64 payload: %v", err)
+			}
+			if record.URL != target || m.Length != int64(len(payload)) || m.Truncated {
 				t.Fatalf("unexpected record: %s", line)
 			}
 			got = append(got, m.Direction+" "+string(payload))
 		}
 	}
-	want := []string{"client one", "client two", "server re: one", "server re: two"}
+	want := []string{"client one", "client two", "client " + large, "server re: one", "server re: two", "server re: " + large}
 	if len(got) != len(want) {
 		t.Fatalf("logged messages %q, want %q\n%s", got, want, data)
 	}

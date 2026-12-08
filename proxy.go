@@ -345,7 +345,9 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		_ = p.MatchReplaceResponse(resp)
 	}
 	_ = p.logger.LogResponse(resp, *userData)
-	resp.Body = p.tapGRPC(resp.Body, resp.Header, resp.Request.URL.String(), "server", *userData)
+	if resp.Request != nil && resp.Request.URL != nil {
+		resp.Body = p.tapGRPC(resp.Body, resp.Header, resp.Request.URL.String(), "server", *userData)
+	}
 	if resp.StatusCode == 301 || resp.StatusCode == 302 {
 		// set connection close header
 		// close connection if redirected to different host

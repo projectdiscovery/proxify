@@ -62,7 +62,7 @@ type GRPCMessage struct {
 	// Direction is "client" for messages sent to the server, "server" otherwise.
 	Direction string `json:"direction"`
 	// Length is the full payload size; Payload may be truncated.
-	Length int `json:"length"`
+	Length int64 `json:"length"`
 	// Compressed is set when the payload could not be decompressed.
 	Compressed bool `json:"compressed,omitempty"`
 	// Truncated is set when the message was too large to decode.

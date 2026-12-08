@@ -102,7 +102,30 @@ func TestStreamBoundsDecompressedSize(t *testing.T) {
 	s, got := collect("gzip")
 	bomb := gzipped(t, make([]byte, MaxMessageSize+1))
 	s.Feed(frame(true, bomb))
-	want := []Message{{Compressed: true, Length: len(bomb), Truncated: true}}
+	want := []Message{{Compressed: true, Length: int64(len(bomb)), Truncated: true}}
+	if !reflect.DeepEqual(*got, want) {
+		t.Fatalf("got %+v, want %+v", *got, want)
+	}
+}
+
+func TestStreamHandlesHighBitUint32Length(t *testing.T) {
+	s, got := collect("")
+	const huge uint32 = 0x80000001
+	var hdr [5]byte
+	binary.BigEndian.PutUint32(hdr[1:], huge)
+	s.Feed(hdr[:])
+	// Feeding bytes belonging to the skipped oversized message must stay in skip mode.
+	s.Feed(frame(false, []byte("ignored")))
+	want := []Message{{Length: int64(huge), Truncated: true}}
+	if !reflect.DeepEqual(*got, want) {
+		t.Fatalf("got %+v, want %+v", *got, want)
+	}
+}
+
+func TestStreamNormalizesEncoding(t *testing.T) {
+	s, got := collect(" GZIP ")
+	s.Feed(frame(true, gzipped(t, []byte("hello"))))
+	want := []Message{{Length: 5, Payload: []byte("hello")}}
 	if !reflect.DeepEqual(*got, want) {
 		t.Fatalf("got %+v, want %+v", *got, want)
 	}

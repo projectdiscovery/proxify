@@ -23,7 +23,7 @@ func (t *grpcTap) Read(b []byte) (int, error) {
 }
 
 func isGRPC(h http.Header) bool {
-	ct := h.Get("Content-Type")
+	ct := strings.ToLower(strings.TrimSpace(h.Get("Content-Type")))
 	return ct == "application/grpc" || strings.HasPrefix(ct, "application/grpc+") || strings.HasPrefix(ct, "application/grpc;")
 }
 
@@ -33,7 +33,7 @@ func (p *Proxy) tapGRPC(body io.ReadCloser, h http.Header, url, direction string
 	if body == nil || body == http.NoBody || !isGRPC(h) {
 		return body
 	}
-	stream := grpcstream.NewStream(h.Get("Grpc-Encoding"), func(m grpcstream.Message) {
+	stream := grpcstream.NewStream(strings.ToLower(strings.TrimSpace(h.Get("Grpc-Encoding"))), func(m grpcstream.Message) {
 		p.logger.LogGRPCMessage(url, userData, types.GRPCMessage{
 			Direction:  direction,
 			Length:     m.Length,

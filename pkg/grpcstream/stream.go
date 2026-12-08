@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"io"
+	"strings"
 )
 
 // MaxMessageSize bounds the memory held for one message. Larger messages are
@@ -21,7 +22,7 @@ type Message struct {
 	// Truncated is set when the payload was too large to keep.
 	Truncated bool
 	// Length is the size of the payload as reported.
-	Length  int
+	Length  int64
 	Payload []byte
 }
 
@@ -39,12 +40,12 @@ type Stream struct {
 	// payload is non-nil while a message is being collected.
 	payload []byte
 	// skip counts the bytes left of a message too large to keep.
-	skip int
+	skip int64
 }
 
 // NewStream returns a stream for a body sent with the given grpc-encoding.
 func NewStream(encoding string, onMessage func(Message)) *Stream {
-	return &Stream{encoding: encoding, onMessage: onMessage}
+	return &Stream{encoding: strings.ToLower(strings.TrimSpace(encoding)), onMessage: onMessage}
 }
 
 // Feed consumes the next bytes of the body.
@@ -52,8 +53,8 @@ func (s *Stream) Feed(b []byte) {
 	for len(b) > 0 {
 		switch {
 		case s.skip > 0:
-			n := min(s.skip, len(b))
-			s.skip -= n
+			n := int(min(s.skip, int64(len(b))))
+			s.skip -= int64(n)
 			b = b[n:]
 		case s.payload != nil:
 			n := min(s.length-len(s.payload), len(b))
@@ -75,13 +76,14 @@ func (s *Stream) Feed(b []byte) {
 
 func (s *Stream) start() {
 	s.compressed = s.header[0]&1 == 1
-	s.length = int(binary.BigEndian.Uint32(s.header[1:]))
+	rawLen := binary.BigEndian.Uint32(s.header[1:])
 	s.header = s.header[:0]
-	if s.length > MaxMessageSize {
-		s.onMessage(Message{Compressed: s.compressed, Truncated: true, Length: s.length})
-		s.skip = s.length
+	if rawLen > MaxMessageSize {
+		s.onMessage(Message{Compressed: s.compressed, Truncated: true, Length: int64(rawLen)})
+		s.skip = int64(rawLen)
 		return
 	}
+	s.length = int(rawLen)
 	s.payload = make([]byte, 0, s.length)
 	if s.length == 0 {
 		s.emit()
@@ -89,7 +91,7 @@ func (s *Stream) start() {
 }
 
 func (s *Stream) emit() {
-	msg := Message{Length: s.length, Payload: s.payload}
+	msg := Message{Length: int64(s.length), Payload: s.payload}
 	s.payload = nil
 	if !s.compressed {
 		s.onMessage(msg)
@@ -102,7 +104,7 @@ func (s *Stream) emit() {
 		case truncated:
 			msg.Payload, msg.Truncated = nil, true
 		case err == nil:
-			msg = Message{Length: len(plain), Payload: plain}
+			msg = Message{Length: int64(len(plain)), Payload: plain}
 		}
 	}
 	s.onMessage(msg)
@@ -114,6 +116,7 @@ func gunzip(b []byte) (plain []byte, truncated bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
+	defer func() { _ = r.Close() }()
 	plain, err = io.ReadAll(io.LimitReader(r, MaxMessageSize+1))
 	if err != nil {
 		return nil, false, err
