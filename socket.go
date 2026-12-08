@@ -77,6 +77,9 @@ func (so *SocketProxyOptions) Clone() SocketProxyOptions {
 		OnResponse:              so.OnResponse,
 		RequestMatchReplaceDSL:  so.RequestMatchReplaceDSL,
 		ResponseMatchReplaceDSL: so.ResponseMatchReplaceDSL,
+		Verbosity:               so.Verbosity,
+		OutputHex:               so.OutputHex,
+		Timeout:                 so.Timeout,
 	}
 }
 
