@@ -33,7 +33,7 @@ Additionally, a replay utility allows to import the dumped traffic (request/resp
 </h1>
 
 
- - Intercept / Manipulate **HTTP/HTTPS** & **NON-HTTP** traffic
+ - Intercept / Manipulate **HTTP/HTTPS** & **NON-HTTP** traffic, including **HTTP/2** and **gRPC** clients
  - **Invisible & Thick clients** traffic proxy support
  - TLS MITM support with client/server certificates
  - **HTTP** and **SOCKS5** support for upstream proxy

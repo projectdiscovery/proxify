@@ -1,7 +1,10 @@
 package proxify
 
 import (
+	"bytes"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -272,5 +275,183 @@ func TestRoundTripperDialsThroughProxyDialer(t *testing.T) {
 			_ = resp.Body.Close()
 			t.Errorf("%s: denied address was dialed", name)
 		}
+	}
+}
+
+func TestHTTP2ClientsAreIntercepted(t *testing.T) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "hello from upstream")
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	addr := freeAddr(t)
+	out := filepath.Join(t.TempDir(), "logs.jsonl")
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:          addr,
+		Auth:                    "user:secret",
+		ResponseMatchReplaceDSL: []string{`replace(response, "upstream", "proxify")`},
+		Verbosity:               types.VerbositySilent,
+		OutputDirectory:         t.TempDir(),
+		OutputFile:              out,
+		OutputFormat:            "jsonl",
+		Elastic:                 &elastic.Options{},
+		Kafka:                   &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p.Run() }()
+	waitListening(t, addr)
+
+	ca, err := certs.GetRawCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca.Bytes())
+	tr := &http.Transport{
+		// Credentials go on CONNECT only; streams rely on the connection.
+		Proxy:             http.ProxyURL(&url.URL{Scheme: "http", User: url.UserPassword("user", "secret"), Host: addr}),
+		TLSClientConfig:   &tls.Config{RootCAs: roots},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+
+	for i := 0; i < 2; i++ {
+		res, err := client.Get(upstream.URL + "/h2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.ProtoMajor != 2 || res.StatusCode != http.StatusOK || string(body) != "hello from proxify" {
+			t.Fatalf("got %s %d %q, want HTTP/2 200 with the rule applied", res.Proto, res.StatusCode, body)
+		}
+	}
+	tr.CloseIdleConnections()
+	time.Sleep(200 * time.Millisecond)
+	p.Stop()
+
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var record types.HTTPRequestResponseLog
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		if record.URL == upstream.URL+"/h2" && record.Response != nil {
+			logged++
+		}
+	}
+	if logged != 2 {
+		t.Fatalf("logged %d HTTP/2 exchanges, want 2\n%s", logged, data)
+	}
+}
+
+// A bidirectional stream, as gRPC uses: the client waits for each reply
+// before sending more, so the request body is still open while the response
+// is under way.
+func TestHTTP2BidirectionalStream(t *testing.T) {
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		buf := make([]byte, 64)
+		for {
+			n, err := r.Body.Read(buf)
+			if n > 0 {
+				_, _ = w.Write(buf[:n])
+				w.(http.Flusher).Flush()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	addr := freeAddr(t)
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:  addr,
+		Verbosity:       types.VerbositySilent,
+		OutputDirectory: t.TempDir(),
+		OutputFile:      filepath.Join(t.TempDir(), "logs.jsonl"),
+		OutputFormat:    "jsonl",
+		Elastic:         &elastic.Options{},
+		Kafka:           &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p.Run() }()
+	t.Cleanup(p.Stop)
+	waitListening(t, addr)
+
+	ca, err := certs.GetRawCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca.Bytes())
+	tr := &http.Transport{
+		Proxy:             http.ProxyURL(&url.URL{Scheme: "http", Host: addr}),
+		TLSClientConfig:   &tls.Config{RootCAs: roots},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
+
+	body, send := io.Pipe()
+	defer func() { _ = send.Close() }()
+	req, err := http.NewRequest(http.MethodPost, upstream.URL+"/stream", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		res *http.Response
+		err error
+	}
+	started := make(chan result, 1)
+	go func() {
+		res, err := tr.RoundTrip(req)
+		started <- result{res, err}
+	}()
+	go func() { _, _ = io.WriteString(send, "ping") }()
+
+	var res *http.Response
+	select {
+	case r := <-started:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		res = r.res
+	case <-time.After(5 * time.Second):
+		t.Fatal("no response while the request body was still open")
+	}
+	defer func() { _ = res.Body.Close() }()
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(res.Body, got); err != nil || string(got) != "ping" {
+		t.Fatalf("echo = %q, %v", got, err)
+	}
+	if _, err := io.WriteString(send, "pong"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(res.Body, got); err != nil || string(got) != "pong" {
+		t.Fatalf("second echo = %q, %v", got, err)
 	}
 }
