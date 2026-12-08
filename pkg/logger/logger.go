@@ -58,7 +58,7 @@ type Logger struct {
 	harLogger  *har.Logger
 	writeDone  chan struct{}
 
-	// WebSocket relays outlive their request and may log after Close.
+	// WebSocket and gRPC streams outlive their request and may log after Close.
 	closeMu sync.RWMutex
 	closed  bool
 }
@@ -131,7 +131,7 @@ type logTransaction struct {
 	types.HTTPTransaction
 	requestBody, responseBody *bodyCapture
 	martianID                 string
-	webSocket                 *types.HTTPRequestResponseLog
+	message                   *types.HTTPRequestResponseLog
 }
 
 type requestBodyKey struct{}
@@ -173,22 +173,35 @@ func (l *Logger) LogRequest(req *http.Request, userdata types.UserData) error {
 // LogWebSocketMessage records one message relayed on the upgraded connection
 // that started with the request to url.
 func (l *Logger) LogWebSocketMessage(url string, userdata types.UserData, msg types.WebSocketMessage) {
+	msg.Payload = truncate(msg.Payload)
+	l.logMessage(userdata, &types.HTTPRequestResponseLog{URL: url, WebSocket: &msg})
+}
+
+// LogGRPCMessage records one message of the gRPC call to url.
+func (l *Logger) LogGRPCMessage(url string, userdata types.UserData, msg types.GRPCMessage) {
+	l.logMessage(userdata, &types.HTTPRequestResponseLog{URL: url, GRPC: &msg})
+}
+
+func truncate(payload string) string {
+	if len(payload) > maxLoggedResponseBody {
+		return payload[:maxLoggedResponseBody]
+	}
+	return payload
+}
+
+// logMessage writes a record for one message of a stream that outlives its
+// request, so it may arrive after Close.
+func (l *Logger) logMessage(userdata types.UserData, record *types.HTTPRequestResponseLog) {
 	if userdata.Match != nil && !*userdata.Match {
 		return
-	}
-	if len(msg.Payload) > maxLoggedResponseBody {
-		msg.Payload = msg.Payload[:maxLoggedResponseBody]
 	}
 	l.closeMu.RLock()
 	defer l.closeMu.RUnlock()
 	if l.closed {
 		return
 	}
-	l.asyncqueue <- logTransaction{webSocket: &types.HTTPRequestResponseLog{
-		Timestamp: time.Now().Format(time.RFC3339),
-		URL:       url,
-		WebSocket: &msg,
-	}}
+	record.Timestamp = time.Now().Format(time.RFC3339)
+	l.asyncqueue <- logTransaction{message: record}
 }
 
 // LogResponse and user data
@@ -259,9 +272,9 @@ func (l *Logger) writeHAR(transaction logTransaction, httpData types.HTTPTransac
 // AsyncWrite data
 func (l *Logger) AsyncWrite() {
 	for transaction := range l.asyncqueue {
-		if transaction.webSocket != nil {
+		if transaction.message != nil {
 			if l.sWriter != nil {
-				if err := l.sWriter.Write(transaction.webSocket); err != nil {
+				if err := l.sWriter.Write(transaction.message); err != nil {
 					gologger.Warning().Msgf("Error while logging: %s", err)
 				}
 			}

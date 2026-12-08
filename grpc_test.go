@@ -1,0 +1,137 @@
+package proxify
+
+import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/projectdiscovery/proxify/pkg/certs"
+	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
+	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
+	"github.com/projectdiscovery/proxify/pkg/types"
+)
+
+func grpcFrame(payload string) []byte {
+	b := make([]byte, 5, 5+len(payload))
+	binary.BigEndian.PutUint32(b[1:], uint32(len(payload)))
+	return append(b, payload...)
+}
+
+func TestGRPCMessagesAreLogged(t *testing.T) {
+	// Answers every request message with one reply, the way a gRPC server does.
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status")
+		body, _ := io.ReadAll(r.Body)
+		for len(body) >= 5 {
+			n := int(binary.BigEndian.Uint32(body[1:5]))
+			_, _ = w.Write(grpcFrame("re: " + string(body[5:5+n])))
+			body = body[5+n:]
+		}
+		w.Header().Set("Grpc-Status", "0")
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	addr := freeAddr(t)
+	out := filepath.Join(t.TempDir(), "logs.jsonl")
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:  addr,
+		Verbosity:       types.VerbositySilent,
+		OutputDirectory: t.TempDir(),
+		OutputFile:      out,
+		OutputFormat:    "jsonl",
+		Elastic:         &elastic.Options{},
+		Kafka:           &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p.Run() }()
+	waitListening(t, addr)
+
+	ca, err := certs.GetRawCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca.Bytes())
+	tr := &http.Transport{
+		Proxy:             http.ProxyURL(&url.URL{Scheme: "http", Host: addr}),
+		TLSClientConfig:   &tls.Config{RootCAs: roots},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
+
+	large := strings.Repeat("a", 4000)
+	reqBody := append(grpcFrame("one"), grpcFrame("two")...)
+	reqBody = append(reqBody, grpcFrame(large)...)
+	target := upstream.URL + "/test.Echo/Say"
+	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(reqBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/grpc")
+	req.Header.Set("Te", "trailers")
+	res, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(res.Body); err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.Trailer.Get("Grpc-Status") != "0" {
+		t.Fatalf("grpc-status trailer = %q", res.Trailer.Get("Grpc-Status"))
+	}
+	tr.CloseIdleConnections()
+	time.Sleep(200 * time.Millisecond)
+	p.Stop()
+
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var record types.HTTPRequestResponseLog
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		if m := record.GRPC; m != nil {
+			payload, err := base64.StdEncoding.DecodeString(m.Payload)
+			if err != nil {
+				t.Fatalf("invalid base64 payload: %v", err)
+			}
+			if record.URL != target || m.Length != int64(len(payload)) || m.Truncated {
+				t.Fatalf("unexpected record: %s", line)
+			}
+			got = append(got, m.Direction+" "+string(payload))
+		}
+	}
+	want := []string{"client one", "client two", "client " + large, "server re: one", "server re: two", "server re: " + large}
+	if len(got) != len(want) {
+		t.Fatalf("logged messages %q, want %q\n%s", got, want, data)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("logged messages %q, want %q", got, want)
+		}
+	}
+}
