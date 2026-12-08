@@ -12,6 +12,7 @@ import (
 	elasticsearch "github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/go-elasticsearch/v8/esapi"
 	"github.com/pkg/errors"
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/proxify/pkg/types"
 )
 
@@ -21,8 +22,12 @@ type Options struct {
 	Addr string `yaml:"addr"`
 	// SSL enables ssl for elasticsearch connection
 	SSL bool `yaml:"ssl"`
-	// SSLVerification disables SSL verification for elasticsearch
-	SSLVerification bool `yaml:"ssl-verification"`
+	// InsecureSkipVerify turns off certificate verification for the
+	// elasticsearch connection.
+	InsecureSkipVerify bool `yaml:"insecure-skip-verify"`
+	// Deprecated: use InsecureSkipVerify. Despite its name, setting it turns
+	// certificate verification off, which existing configs rely on.
+	SSLVerification bool `yaml:"ssl-verification,omitempty"`
 	// Username for the elasticsearch instance
 	Username string `yaml:"username"`
 	// Password is the password for elasticsearch instance
@@ -45,13 +50,19 @@ func New(option *Options) (*Client, error) {
 		scheme = "https://"
 	}
 
+	skipVerify := option.InsecureSkipVerify
+	if option.SSLVerification {
+		gologger.Warning().Msgf("Elasticsearch export: ssl-verification is deprecated and turns certificate verification off, use insecure-skip-verify instead\n")
+		skipVerify = true
+	}
+
 	elasticsearchClient, err := elasticsearch.NewClient(elasticsearch.Config{
 		Addresses: []string{scheme + option.Addr},
 		Username:  option.Username,
 		Password:  option.Password,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: option.SSLVerification,
+				InsecureSkipVerify: skipVerify,
 			},
 		},
 	})
