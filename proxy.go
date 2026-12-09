@@ -307,7 +307,9 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		// set connection close header
 		// close connection if redirected to different host
 		if loc, err := resp.Location(); err == nil {
-			if loc.Host == resp.Request.Host {
+			// host names fold case; a relative Location resolves against the
+			// request URL, so it already carries the same host here
+			if strings.EqualFold(loc.Host, resp.Request.Host) {
 				// if same host redirect do not close connection
 				return nil
 			}
