@@ -55,8 +55,6 @@ func HTTPRequestToMap(req *http.Request) (map[string]interface{}, error) {
 func HTTPResponseToMap(resp *http.Response) (map[string]interface{}, error) {
 	m := make(map[string]interface{})
 
-	m["content_length"] = resp.ContentLength
-	m["status_code"] = resp.StatusCode
 	var headers string
 	for k, v := range resp.Header {
 		k = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(k, "-", "_")))
@@ -66,12 +64,22 @@ func HTTPResponseToMap(resp *http.Response) (map[string]interface{}, error) {
 	}
 	m["all_headers"] = headers
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	// Canonical numeric fields are set after the header map, so a response
+	// header whose folded name collides with one (Content-Length,
+	// Status-Code) cannot replace the number a -response-dsl compares.
+	m["content_length"] = resp.ContentLength
+	m["status_code"] = resp.StatusCode
+
+	var body []byte
+	if resp.Body != nil {
+		var err error
+		body, err = io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewBuffer(body))
 	}
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewBuffer(body))
 	m["body"] = string(body)
 
 	if r, err := httputil.DumpResponse(resp, true); err == nil {
