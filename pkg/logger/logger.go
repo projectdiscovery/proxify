@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -118,10 +119,21 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 	if resp == nil {
 		return nil
 	}
+	// The queue is drained after martian has sent and closed this body, so
+	// buffer it and hand the logger an independent copy; otherwise every
+	// response is dropped with "read on closed response body".
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		gologger.Warning().Msgf("Error while buffering response body: %s", err)
+		return nil
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	logged := *resp
+	logged.Body = io.NopCloser(bytes.NewReader(body))
 	// send to writer channel
 	l.asyncqueue <- types.HTTPTransaction{
 		Userdata: userdata,
-		Response: resp,
+		Response: &logged,
 		Request:  resp.Request,
 	}
 	return nil

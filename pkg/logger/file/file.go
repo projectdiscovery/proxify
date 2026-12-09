@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/projectdiscovery/proxify/pkg/types"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -46,7 +47,7 @@ func New(option *Options) (*Client, error) {
 // Store writes the log to the file
 func (c *Client) Save(data types.HTTPTransaction) error {
 	var err error
-	logFile := fmt.Sprintf("%s.%s", data.Name, "txt")
+	logFile := fmt.Sprintf("%s.%s", sanitizeFileName(data.Name), "txt")
 	if c.options.OutputFolder != "" {
 		err = c.writeToFile(filepath.Join(c.options.OutputFolder, logFile), string(data.RawData))
 	}
@@ -54,6 +55,22 @@ func (c *Client) Save(data types.HTTPTransaction) error {
 		err = c.writeToFile(c.options.OutputFile, data.DataString)
 	}
 	return err
+}
+
+// sanitizeFileName keeps a log file name inside the output folder: the name
+// is built from the request host, which a proxy client controls.
+func sanitizeFileName(name string) string {
+	name = strings.TrimLeft(name, ".")
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
+		case r == '.', r == '-', r == '_':
+			return r
+		default:
+			return '_'
+		}
+	}, name)
 }
 
 func (c *Client) writeToFile(filepath, content string) error {
