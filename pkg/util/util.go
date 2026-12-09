@@ -23,11 +23,15 @@ func HTTPRequestToMap(req *http.Request) (map[string]interface{}, error) {
 
 	m["all_headers"] = headers
 
-	body, err := io.ReadAll(req.Body)
-	if err != nil {
-		return nil, err
+	var body []byte
+	if req.Body != nil {
+		var err error
+		body, err = io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		req.Body = io.NopCloser(bytes.NewBuffer(body))
 	}
-	req.Body = io.NopCloser(bytes.NewBuffer(body))
 	m["body"] = string(body)
 
 	reqdump, err := httputil.DumpRequest(req, true)
