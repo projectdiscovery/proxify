@@ -142,8 +142,8 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 // AsyncWrite data
 func (l *Logger) AsyncWrite() {
 	for httpData := range l.asyncqueue {
-		if httpData.Request == nil {
-			// we can't do anything without request
+		if httpData.Request == nil || httpData.Request.URL == nil {
+			// we can't do anything without a valid request
 			continue
 		}
 		// we have better options to handle this
@@ -215,14 +215,14 @@ func (l *Logger) AsyncWrite() {
 		if len(l.Store) > 0 {
 			// write request first
 			outputData := httpData
-			// outputData.Data = reqDump
+			outputData.Data = reqDump
 			outputData.RawData = reqDump
 			outputData.Userdata.HasResponse = false
 			l.storeWriter(outputData)
 
 			// write response if available
 			if respChain != nil {
-				// outputData.Data = respChain.FullResponse().Bytes()
+				outputData.Data = respChain.FullResponse().Bytes()
 				outputData.RawData = respChain.FullResponse().Bytes()
 				outputData.Userdata.HasResponse = true
 				l.storeWriter(outputData)
@@ -243,9 +243,14 @@ func (l *Logger) Close() {
 func (l *Logger) debugLogRequest(reqdump []byte, req *http.Request) {
 	if l.options.Verbosity >= types.VerbosityVeryVerbose {
 		contentType := req.Header.Get("Content-Type")
-		b, _ := io.ReadAll(req.Body)
-		if isASCIICheckRequired(contentType) && !govalidator.IsPrintableASCII(string(b)) {
-			reqdump, _ = httputil.DumpRequest(req, false)
+		if req.Body != nil {
+			b, _ := io.ReadAll(req.Body)
+			// restore the body so the structured writer and stores still
+			// record it
+			req.Body = io.NopCloser(bytes.NewReader(b))
+			if isASCIICheckRequired(contentType) && !govalidator.IsPrintableASCII(string(b)) {
+				reqdump, _ = httputil.DumpRequest(req, false)
+			}
 		}
 		gologger.Silent().Msgf("%s", string(reqdump))
 	}
