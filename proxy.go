@@ -228,8 +228,16 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 		v, err := dsl.EvalExpr(expr, m)
 		if err != nil {
 			gologger.Warning().Msgf("Could not evaluate request dsl: %s\n", err)
+			boolSlice = append(boolSlice, false)
+			continue
 		}
-		boolSlice = append(boolSlice, err == nil && v.(bool))
+		// an expression returning a non-bool (a string, a number) is no
+		// match, not a panic
+		matched, ok := v.(bool)
+		if !ok {
+			gologger.Warning().Msgf("Request dsl %q returned %T, want bool: treating as no match\n", expr, v)
+		}
+		boolSlice = append(boolSlice, ok && matched)
 	}
 	// evaluate bool array to get match status
 	if len(boolSlice) > 0 {
@@ -287,8 +295,16 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		v, err := dsl.EvalExpr(expr, m)
 		if err != nil {
 			gologger.Warning().Msgf("Could not evaluate response dsl: %s\n", err)
+			boolSlice = append(boolSlice, false)
+			continue
 		}
-		boolSlice = append(boolSlice, err == nil && v.(bool))
+		// an expression returning a non-bool (a string, a number) is no
+		// match, not a panic
+		matched, ok := v.(bool)
+		if !ok {
+			gologger.Warning().Msgf("Response dsl %q returned %T, want bool: treating as no match\n", expr, v)
+		}
+		boolSlice = append(boolSlice, ok && matched)
 	}
 	if len(boolSlice) > 0 {
 		tmp := util.EvalBoolSlice(boolSlice)
