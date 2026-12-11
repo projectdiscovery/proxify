@@ -1,54 +1,74 @@
 package util
 
 import (
-	"io"
 	"net/http"
 	"strings"
 	"testing"
 )
 
-// A response header whose folded name collides with a canonical field
-// (Content-Length, Status-Code) must not replace the numeric value the
-// DSL sees: -response-dsl "content_length > 100" compares numbers.
-func TestHTTPResponseToMapKeepsCanonicalFieldsNumeric(t *testing.T) {
+func TestHTTPResponseToMapPeerHeadersDoNotReplaceComputedValues(t *testing.T) {
 	resp := &http.Response{
-		StatusCode:    http.StatusOK,
+		StatusCode:    200,
 		ContentLength: 5,
 		Header: http.Header{
-			"Content-Length": {"5"},
-			"Status-Code":    {"junk"},
+			"Status-Code":    {"418"},
+			"Content_length": {"0"},
+			"X-Foo":          {"bar"},
 		},
-		Body: io.NopCloser(strings.NewReader("hello")),
+		Body: http.NoBody,
 	}
 	m, err := HTTPResponseToMap(resp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := m["content_length"].(int64); !ok || got != 5 {
-		t.Errorf("content_length = %v (%T), want int64(5)", m["content_length"], m["content_length"])
+	if got := m["status_code"]; got != 200 {
+		t.Errorf("status_code = %#v, want 200", got)
 	}
-	if got, ok := m["status_code"].(int); !ok || got != http.StatusOK {
-		t.Errorf("status_code = %v (%T), want int(200)", m["status_code"], m["status_code"])
+	if got := m["content_length"]; got != int64(5) {
+		t.Errorf("content_length = %#v, want 5", got)
+	}
+	if got := m["x_foo"]; got != "bar" {
+		t.Errorf("x_foo = %#v, want bar", got)
 	}
 }
 
-// Same for the request map: a Host header or a header named "method" must
-// not replace the canonical fields.
-func TestHTTPRequestToMapKeepsCanonicalFields(t *testing.T) {
-	req, err := http.NewRequest(http.MethodGet, "http://example.com/path?q=1", strings.NewReader("body"))
+func TestAllHeadersHasOneLinePerHeader(t *testing.T) {
+	header := http.Header{"X-One": {"1"}, "X-Two": {"2", "3"}, "Content-Type": {"text/plain"}}
+	want := "content_type: text/plain\nx_one: 1\nx_two: 2 3\n"
+
+	req, _ := http.NewRequest(http.MethodGet, "http://example.com/", nil)
+	req.Header = header
+	req.Body = http.NoBody
+	rm, err := HTTPRequestToMap(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Method", "POST")
-	req.Header.Set("Body", "forged")
+	if got := rm["all_headers"]; got != want {
+		t.Errorf("request all_headers = %q, want %q", got, want)
+	}
+
+	resp := &http.Response{StatusCode: 200, Header: header, Body: http.NoBody}
+	sm, err := HTTPResponseToMap(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sm["all_headers"]; got != want {
+		t.Errorf("response all_headers = %q, want %q", got, want)
+	}
+	if strings.Contains(sm["all_headers"].(string), "text/plainx_one") {
+		t.Error("headers run together")
+	}
+}
+
+func TestRequestMapBuiltinsWinOverHeaders(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodPost, "http://example.com/p?q=1", strings.NewReader("data"))
+	req.Header.Set("Method", "DELETE")
+	req.Header.Set("Body", "spoof")
 	m, err := HTTPRequestToMap(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := m["method"]; got != http.MethodGet {
-		t.Errorf("method = %v, want GET", got)
-	}
-	if got := m["body"]; got != "body" {
-		t.Errorf("body = %v, want the request body", got)
+	if m["method"] != "POST" || m["body"] != "data" {
+		t.Errorf("method=%v body=%v", m["method"], m["body"])
 	}
 }
