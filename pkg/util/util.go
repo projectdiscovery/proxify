@@ -76,12 +76,18 @@ func HTTPResponseToMap(resp *http.Response) (map[string]interface{}, error) {
 	m["content_length"] = resp.ContentLength
 	m["status_code"] = resp.StatusCode
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	// a response handed to the DSL can have no body at all, which reads as an
+	// empty one instead of failing the evaluation
+	var body []byte
+	if resp.Body != nil {
+		var err error
+		body, err = io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewBuffer(body))
 	}
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewBuffer(body))
 	m["body"] = string(body)
 
 	if r, err := httputil.DumpResponse(resp, true); err == nil {

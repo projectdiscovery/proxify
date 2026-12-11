@@ -27,3 +27,24 @@ func TestHTTPRequestToMapNilBody(t *testing.T) {
 		t.Fatalf("expected method GET, got %v", got)
 	}
 }
+
+// The response side has the same shape: a response with no body must map to an
+// empty body and a nil error rather than failing the DSL evaluation.
+func TestHTTPResponseToMapNilBody(t *testing.T) {
+	resp := &http.Response{
+		StatusCode:    http.StatusNoContent,
+		Header:        http.Header{"Content-Type": []string{"text/plain"}},
+		ContentLength: 0,
+	}
+
+	m, err := HTTPResponseToMap(resp)
+	if err != nil {
+		t.Fatalf("HTTPResponseToMap returned an error on a nil body: %v", err)
+	}
+	if got := m["body"]; got != "" {
+		t.Fatalf("expected empty body, got %q", got)
+	}
+	if got := m["status_code"]; got != http.StatusNoContent {
+		t.Fatalf("expected status_code 204, got %v", got)
+	}
+}
