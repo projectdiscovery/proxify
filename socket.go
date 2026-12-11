@@ -187,6 +187,26 @@ func (p *SocketConn) err(s string, err error) {
 	p.erred = true
 }
 
+// evalSocketMatchReplace applies one match-replace expression to data. An
+// expression that fails, or that does not produce bytes or text, leaves the
+// data alone; it must never take the connection down.
+func evalSocketMatchReplace(expr string, data []byte) []byte {
+	newB, err := dsl.EvalExpr(expr, map[string]interface{}{"data": data})
+	if err != nil {
+		log.Printf("%s\n", err)
+		return data
+	}
+	switch v := newB.(type) {
+	case []byte:
+		return v
+	case string:
+		return []byte(v)
+	default:
+		log.Printf("match-replace dsl %q returned %T, expected bytes or string\n", expr, newB)
+		return data
+	}
+}
+
 func (p *SocketConn) fullduplex() {
 	//bidirectional copy
 	log.Printf("Opened %s >>> %s", p.lconn.LocalAddr(), p.rconn.RemoteAddr())
@@ -230,16 +250,7 @@ func (p *SocketConn) pipe(src, dst io.ReadWriter) {
 		if islocal {
 			// DSL
 			for _, expr := range p.RequestMatchReplaceDSL {
-				args := make(map[string]interface{})
-				args["data"] = b
-				newB, err := dsl.EvalExpr(expr, args)
-				// In case of error use the original value
-				if err != nil {
-					log.Printf("%s\n", err)
-				} else {
-					// otherwise replace it
-					b = newB.([]byte)
-				}
+				b = evalSocketMatchReplace(expr, b)
 			}
 
 			// Custom callback
@@ -249,16 +260,7 @@ func (p *SocketConn) pipe(src, dst io.ReadWriter) {
 		} else { // Destination => Proxy => Client
 			// DSL
 			for _, expr := range p.ResponseMatchReplaceDSL {
-				args := make(map[string]interface{})
-				args["data"] = b
-				newB, err := dsl.EvalExpr(expr, args)
-				// In case of error use the original value
-				if err != nil {
-					log.Printf("%s\n", err)
-				} else {
-					// otherwise replace it
-					b = newB.([]byte)
-				}
+				b = evalSocketMatchReplace(expr, b)
 			}
 
 			// Custom callback
