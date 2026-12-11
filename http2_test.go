@@ -182,7 +182,7 @@ func TestRoundTripperSendsHopByHopHeadersOverHTTP1(t *testing.T) {
 	}))
 	defer forward.Close()
 
-	httpProxyDialer, err := newHTTPProxyRoundRobinDialer([]string{forward.URL})
+	httpProxyDialer, err := newHTTPProxyRoundRobinDialer(1, []string{forward.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestRoundTripperSendsHopByHopHeadersOverHTTP1(t *testing.T) {
 	}
 	defer func() { _ = socksListener.Close() }()
 	go func() { _ = socks5.NewServer().Serve(socksListener) }()
-	socksDialer, err := newSOCKS5ProxyRoundRobinDialer([]string{"socks5://" + socksListener.Addr().String()})
+	socksDialer, err := newSOCKS5ProxyRoundRobinDialer(1, []string{"socks5://" + socksListener.Addr().String()})
 	if err != nil {
 		t.Fatal(err)
 	}

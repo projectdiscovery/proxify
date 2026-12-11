@@ -422,7 +422,7 @@ func TestUpstreamSOCKS5ProxyURLAndBareHost(t *testing.T) {
 			go func() { _ = srv.Serve(ln) }()
 
 			proxyEntry := tc.format(ln.Addr().String())
-			rrDialer, err := newSOCKS5ProxyRoundRobinDialer([]string{proxyEntry})
+			rrDialer, err := newSOCKS5ProxyRoundRobinDialer(1, []string{proxyEntry})
 			if err != nil {
 				t.Fatalf("newSOCKS5ProxyRoundRobinDialer failed: %v", err)
 			}

@@ -72,7 +72,7 @@ func (d *httpProxyRoundRobinDialer) Dial(network, addr string) (net.Conn, error)
 	return dialer.Dial(network, addr)
 }
 
-func newHTTPProxyRoundRobinDialer(upstreamProxies []string) (proxy.Dialer, error) {
+func newHTTPProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) (proxy.Dialer, error) {
 	if len(upstreamProxies) == 0 {
 		return nil, fmt.Errorf("proxy URLs cannot be empty")
 	}
@@ -89,7 +89,7 @@ func newHTTPProxyRoundRobinDialer(upstreamProxies []string) (proxy.Dialer, error
 		dialers[proxyURL.String()] = dialer
 	}
 
-	robin, err := rbtransport.NewWithOptions(1, toStringSlice(proxyURLs)...)
+	robin, err := rbtransport.NewWithOptions(requestsNumber, toStringSlice(proxyURLs)...)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,7 @@ func newSOCKS5Dialer(proxyAddr string) (proxy.Dialer, *url.URL, error) {
 	return dialer, proxyURL, nil
 }
 
-func newSOCKS5ProxyRoundRobinDialer(upstreamProxies []string) (proxy.Dialer, error) {
+func newSOCKS5ProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) (proxy.Dialer, error) {
 	if len(upstreamProxies) == 0 {
 		return nil, fmt.Errorf("proxy URLs cannot be empty")
 	}
@@ -147,7 +147,7 @@ func newSOCKS5ProxyRoundRobinDialer(upstreamProxies []string) (proxy.Dialer, err
 		dialers[proxyURL.String()] = dialer
 	}
 
-	robin, err := rbtransport.NewWithOptions(1, toStringSlice(proxyURLs)...)
+	robin, err := rbtransport.NewWithOptions(requestsNumber, toStringSlice(proxyURLs)...)
 	if err != nil {
 		return nil, err
 	}
