@@ -34,7 +34,6 @@ import (
 	"github.com/projectdiscovery/tinydns"
 	errorutil "github.com/projectdiscovery/utils/errors"
 	readerUtil "github.com/projectdiscovery/utils/reader"
-	sliceutil "github.com/projectdiscovery/utils/slice"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	"github.com/things-go/go-socks5"
 	"golang.org/x/net/proxy"
@@ -225,11 +224,7 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	boolSlice := []bool{}
 	for _, expr := range p.options.RequestDSL {
 		m, _ := util.HTTPRequestToMap(req)
-		v, err := dsl.EvalExpr(expr, m)
-		if err != nil {
-			gologger.Warning().Msgf("Could not evaluate request dsl: %s\n", err)
-		}
-		boolSlice = append(boolSlice, err == nil && v.(bool))
+		boolSlice = append(boolSlice, evalFilterDSL("request", expr, m))
 	}
 	// evaluate bool array to get match status
 	if len(boolSlice) > 0 {
@@ -248,11 +243,46 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	return nil
 }
 
-func (*Proxy) removeBrEncoding(req *http.Request) {
-	encodings := strings.Split(strings.ReplaceAll(req.Header.Get("Accept-Encoding"), " ", ""), ",")
-	encodings = sliceutil.PruneEqual(encodings, "br")
-	req.Header.Set("Accept-Encoding", strings.Join(encodings, ", "))
+// evalFilterDSL evaluates a filter expression to a bool. An expression that
+// fails, or that does not produce a bool (for example len(body)), does not
+// match; it must never take the proxy down.
+func evalFilterDSL(kind, expr string, m map[string]interface{}) bool {
+	v, err := dsl.EvalExpr(expr, m)
+	if err != nil {
+		gologger.Warning().Msgf("Could not evaluate %s dsl: %s\n", kind, err)
+		return false
+	}
+	matched, ok := v.(bool)
+	if !ok {
+		gologger.Warning().Msgf("The %s dsl %q returned %T, expected a boolean\n", kind, expr, v)
+		return false
+	}
+	return matched
+}
 
+// removeBrEncoding drops br from the Accept-Encoding the client sent, because
+// proxify cannot decode it for logging. A request without the header is left
+// without it.
+func (*Proxy) removeBrEncoding(req *http.Request) {
+	values, ok := req.Header["Accept-Encoding"]
+	if !ok {
+		return
+	}
+	var kept []string
+	for _, value := range values {
+		for _, coding := range strings.Split(value, ",") {
+			coding = strings.TrimSpace(coding)
+			name, _, _ := strings.Cut(coding, ";")
+			if coding == "" || strings.EqualFold(strings.TrimSpace(name), "br") {
+				continue
+			}
+			kept = append(kept, coding)
+		}
+	}
+	if len(kept) == 0 {
+		kept = []string{"identity"}
+	}
+	req.Header.Set("Accept-Encoding", strings.Join(kept, ", "))
 }
 
 // ModifyResponse
@@ -284,11 +314,7 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 	boolSlice := []bool{}
 	for _, expr := range p.options.ResponseDSL {
 		m, _ := util.HTTPResponseToMap(resp)
-		v, err := dsl.EvalExpr(expr, m)
-		if err != nil {
-			gologger.Warning().Msgf("Could not evaluate response dsl: %s\n", err)
-		}
-		boolSlice = append(boolSlice, err == nil && v.(bool))
+		boolSlice = append(boolSlice, evalFilterDSL("response", expr, m))
 	}
 	if len(boolSlice) > 0 {
 		tmp := util.EvalBoolSlice(boolSlice)
@@ -350,8 +376,22 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 
 	// override original properties
 	req.Method = requestNew.Method
+	if requestNew.Host != "" {
+		// ReadRequest moves the Host header into Host, so a rewritten Host
+		// line only takes effect through this field.
+		req.Host = requestNew.Host
+	}
 	req.Header = requestNew.Header
 	req.Body = requestNew.Body
+	// A request read inside a MITM tunnel is dumped in origin-form, so the
+	// rebuilt URL has no scheme or host. Keep the ones the request was
+	// received with, or the round trip fails with "unsupported protocol scheme".
+	if requestNew.URL.Scheme == "" {
+		requestNew.URL.Scheme = req.URL.Scheme
+	}
+	if requestNew.URL.Host == "" {
+		requestNew.URL.Host = req.URL.Host
+	}
 	req.URL = requestNew.URL
 	return nil
 }
@@ -491,6 +531,9 @@ func (p *Proxy) setupHTTPProxy() error {
 // getRoundTripper returns RoundTripper configured with options
 func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	roundtrip := &http.Transport{
+		// Pass bodies through as the server sent them; do not add
+		// Accept-Encoding for clients that did not send it.
+		DisableCompression:  true,
 		MaxIdleConnsPerHost: -1,
 		MaxIdleConns:        0,
 		MaxConnsPerHost:     0,
@@ -503,7 +546,7 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	if len(p.options.UpstreamHTTPProxies) > 0 {
 		roundtrip = &http.Transport{Proxy: func(req *http.Request) (*url.URL, error) {
 			return url.Parse(p.rbhttp.Next())
-		}, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		}, DisableCompression: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	} else if len(p.options.UpstreamSock5Proxies) > 0 {
 		// for each socks5 proxy create a dialer
 		socks5Dialers := make(map[string]proxy.Dialer)
@@ -523,7 +566,7 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 				return cd.DialContext(ctx, network, addr)
 			}
 			return socks5Dialer.Dial(network, addr)
-		}, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		}, DisableCompression: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
 	return roundtrip, nil
 }

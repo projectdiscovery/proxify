@@ -7,21 +7,36 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"regexp"
+	"sort"
 	"strings"
 )
+
+// addHeaders stores every header in m under its lowercase, underscore form and
+// returns them as one "name: value" line per header, in name order.
+func addHeaders(m map[string]interface{}, header http.Header) string {
+	keys := make([]string, 0, len(header))
+	values := make(map[string]string, len(header))
+	for k, v := range header {
+		k = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(k, "-", "_")))
+		vv := strings.Join(v, " ")
+		if _, seen := values[k]; !seen {
+			keys = append(keys, k)
+		}
+		values[k] = vv
+		m[k] = vv
+	}
+	sort.Strings(keys)
+	var lines strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&lines, "%s: %s\n", k, values[k])
+	}
+	return lines.String()
+}
 
 // HTTPRequestToMap Converts HTTP Request to Matcher Map
 func HTTPRequestToMap(req *http.Request) (map[string]interface{}, error) {
 	m := make(map[string]interface{})
-	var headers string
-	for k, v := range req.Header {
-		k = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(k, "-", "_")))
-		vv := strings.Join(v, " ")
-		m[k] = strings.Join(v, " ")
-		headers += fmt.Sprintf("%s: %s", k, vv)
-	}
-
-	m["all_headers"] = headers
+	m["all_headers"] = addHeaders(m, req.Header)
 
 	var body []byte
 	if req.Body != nil {
@@ -55,16 +70,11 @@ func HTTPRequestToMap(req *http.Request) (map[string]interface{}, error) {
 func HTTPResponseToMap(resp *http.Response) (map[string]interface{}, error) {
 	m := make(map[string]interface{})
 
+	// Headers go in first so a header such as "Status-Code" sent by the peer
+	// cannot replace the values proxify computes itself.
+	m["all_headers"] = addHeaders(m, resp.Header)
 	m["content_length"] = resp.ContentLength
 	m["status_code"] = resp.StatusCode
-	var headers string
-	for k, v := range resp.Header {
-		k = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(k, "-", "_")))
-		vv := strings.Join(v, " ")
-		m[k] = vv
-		headers += fmt.Sprintf("%s: %s", k, vv)
-	}
-	m["all_headers"] = headers
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
