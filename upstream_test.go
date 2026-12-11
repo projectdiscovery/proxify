@@ -39,7 +39,7 @@ func TestNewHTTPProxyRoundRobinDialer(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			actual, actualErr := newHTTPProxyRoundRobinDialer(test.upstreamProxies)
+			actual, actualErr := newHTTPProxyRoundRobinDialer(1, test.upstreamProxies)
 			if (actualErr != nil) != test.shouldThrowErr {
 				t.Errorf("newHTTPProxyRoundRobinDialer() actualErr = %v, shouldThrowErr = %v", actualErr, test.shouldThrowErr)
 				return
@@ -85,7 +85,7 @@ func TestNewSOCKS5ProxyRoundRobinDialer(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			actual, actualErr := newSOCKS5ProxyRoundRobinDialer(test.upstreamProxies)
+			actual, actualErr := newSOCKS5ProxyRoundRobinDialer(1, test.upstreamProxies)
 			if (actualErr != nil) != test.shouldThrowErr {
 				t.Errorf("newSOCKS5ProxyRoundRobinDialer() actualErr = %v, shouldThrowErr = %v", actualErr, test.shouldThrowErr)
 				return
@@ -164,7 +164,7 @@ func TestHTTPProxyDialerCredentials(t *testing.T) {
 			}))
 			defer server.Close()
 			proxyURL := &url.URL{Scheme: "http", Host: strings.TrimPrefix(server.URL, "http://"), User: credentials.user}
-			dialer, err := newHTTPProxyRoundRobinDialer([]string{proxyURL.String()})
+			dialer, err := newHTTPProxyRoundRobinDialer(1, []string{proxyURL.String()})
 			if err != nil {
 				t.Fatal(err)
 			}
