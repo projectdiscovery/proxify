@@ -263,7 +263,6 @@ func TestProxyDNSMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := fastdialer.DefaultOptions
-	fastdialer.DefaultOptions.ResolversFile = false
 	fastdialer.DefaultOptions.HostsFile = false
 	fastdialer.DefaultOptions.MaxRetries = 1
 	t.Cleanup(func() { fastdialer.DefaultOptions = original })
@@ -276,7 +275,7 @@ func TestProxyDNSMapping(t *testing.T) {
 			defer func() { _ = pc.Close() }()
 			p, err := NewProxy(&Options{
 				ListenDNSAddr: pc.LocalAddr().String(),
-				DNSMapping:    "proxify-mapping.test:192.0.2.123, proxify-v6.test:2001:db8::123",
+				DNSMapping:    "proxify-mapping.test:192.0.2.123, proxify-v6.test:2001:db8::123, example.com:192.0.2.124",
 				Elastic:       &elastic.Options{},
 				Kafka:         &kafka.Options{},
 			})
@@ -305,6 +304,14 @@ func TestProxyDNSMapping(t *testing.T) {
 			}
 			if len(data.AAAA) != 1 || data.AAAA[0] != "2001:db8::123" {
 				t.Fatalf("mapped AAAA records = %v, want [2001:db8::123]", data.AAAA)
+			}
+			// A name the system resolvers can answer must still get the mapping.
+			data, err = p.Dialer.GetDNSData("example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data.A) != 1 || data.A[0] != "192.0.2.124" {
+				t.Fatalf("mapped A records for a public name = %v, want [192.0.2.124]", data.A)
 			}
 		})
 	}

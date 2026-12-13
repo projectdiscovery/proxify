@@ -147,6 +147,9 @@ func NewProxy(options *Options) (*Proxy, error) {
 		if err != nil {
 			return nil, err
 		}
+		// System resolvers come first otherwise, and one that answers the name would
+		// bypass -dns-mapping.
+		fastdialerOptions.ResolversFile = false
 		fastdialerOptions.BaseResolvers = []string{net.JoinHostPort(host, port)}
 	}
 
