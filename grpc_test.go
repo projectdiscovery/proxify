@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/proxify/pkg/grpcstream"
+
 	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
@@ -133,5 +135,19 @@ func TestGRPCMessagesAreLogged(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("logged messages %q, want %q", got, want)
 		}
+	}
+}
+
+func TestDecodeGRPC(t *testing.T) {
+	// Field 1, length-delimited, "hi".
+	msg := []byte{0x0a, 0x02, 'h', 'i'}
+	if got := decodeGRPC(grpcstream.Message{Payload: msg}); got["1"] != "hi" {
+		t.Fatalf("decoded %v, want field 1 = hi", got)
+	}
+	if got := decodeGRPC(grpcstream.Message{Payload: msg, Compressed: true}); got != nil {
+		t.Fatalf("decoded a compressed payload: %v", got)
+	}
+	if got := decodeGRPC(grpcstream.Message{Payload: []byte("not protobuf")}); got != nil {
+		t.Fatalf("decoded %v from text", got)
 	}
 }

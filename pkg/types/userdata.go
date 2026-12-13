@@ -69,6 +69,9 @@ type GRPCMessage struct {
 	Truncated bool `json:"truncated,omitempty"`
 	// Payload is the base64 encoded message.
 	Payload string `json:"payload,omitempty"`
+	// Decoded holds the fields of Payload keyed by field number, read without
+	// the schema.
+	Decoded map[string]any `json:"decoded,omitempty"`
 }
 
 // HTTPRequest is a struct for http request

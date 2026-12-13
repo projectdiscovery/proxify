@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/projectdiscovery/proxify/pkg/grpcstream"
+	"github.com/projectdiscovery/proxify/pkg/protoraw"
 	"github.com/projectdiscovery/proxify/pkg/types"
 )
 
@@ -40,7 +41,16 @@ func (p *Proxy) tapGRPC(body io.ReadCloser, h http.Header, url, direction string
 			Compressed: m.Compressed,
 			Truncated:  m.Truncated,
 			Payload:    base64.StdEncoding.EncodeToString(m.Payload),
+			Decoded:    decodeGRPC(m),
 		})
 	})
 	return &grpcTap{ReadCloser: body, stream: stream}
+}
+
+func decodeGRPC(m grpcstream.Message) map[string]any {
+	if m.Compressed || len(m.Payload) == 0 {
+		return nil
+	}
+	fields, _ := protoraw.Decode(m.Payload)
+	return fields
 }
