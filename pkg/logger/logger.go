@@ -42,6 +42,7 @@ type OptionsLogger struct {
 	DumpRequest  bool   // dump request to file
 	DumpResponse bool   // dump response to file
 	MaxSize      int    // max size of the output
+	Dedupe       bool   // skip requests already logged
 	Elastic      *elastic.Options
 	Kafka        *kafka.Options
 }
@@ -56,6 +57,7 @@ type Logger struct {
 	Store      []Store
 	sWriter    OutputFileWriter // sWriter is the structured writer
 	harLogger  *har.Logger
+	dedupe     *dedupe
 	writeDone  chan struct{}
 
 	// WebSocket and gRPC streams outlive their request and may log after Close.
@@ -116,6 +118,10 @@ func NewLogger(options *OptionsLogger) *Logger {
 		} else {
 			logger.harLogger = harLogger
 		}
+	}
+
+	if options.Dedupe {
+		logger.dedupe = newDedupe()
 	}
 
 	logger.writeDone = make(chan struct{})
@@ -301,6 +307,10 @@ func (l *Logger) AsyncWrite() {
 				httpData.Response.Body = body
 				httpData.Response.Trailer = trailer
 			}
+		}
+
+		if l.dedupe != nil && l.dedupe.skip(transaction.martianID, httpData) {
+			continue
 		}
 
 		l.writeHAR(transaction, httpData)

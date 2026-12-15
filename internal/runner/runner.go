@@ -55,6 +55,7 @@ func NewRunner(options *Options) (*Runner, error) {
 		DumpResponse:                options.DumpResponse,
 		OutputJsonl:                 options.OutputJsonl,
 		MaxSize:                     options.MaxSize,
+		Dedupe:                      options.Dedupe,
 		UpstreamProxyRequestsNumber: options.UpstreamProxyRequestsNumber,
 		Elastic:                     &options.Elastic,
 		Kafka:                       &options.Kafka,

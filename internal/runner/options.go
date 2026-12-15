@@ -65,6 +65,7 @@ type Options struct {
 	Auth                        string
 	Reverse                     string
 	MaxSize                     int
+	Dedupe                      bool
 	DisableUpdateCheck          bool // DisableUpdateCheck disables automatic update check
 	OutputJsonl                 bool // OutputJsonl outputs data in JSONL format
 }
@@ -123,6 +124,7 @@ func ParseOptions() (*Options, error) {
 
 	flagSet.CreateGroup("export", "Export",
 		flagSet.IntVar(&options.MaxSize, "max-size", math.MaxInt, "Max export data size (request/responses will be truncated)"),
+		flagSet.BoolVar(&options.Dedupe, "dedupe", false, "skip requests with the same method, url and body as one already logged"),
 	)
 
 	flagSet.CreateGroup("configuration", "Configuration",
