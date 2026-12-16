@@ -279,20 +279,12 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 		return p.options.OnRequestCallback(req, ctx)
 	}
 
-	boolSlice := []bool{}
-	for _, expr := range p.options.RequestDSL {
-		m, _ := util.HTTPRequestToMap(req)
-		v, err := dsl.EvalExpr(expr, m)
+	if len(p.options.RequestDSL) > 0 {
+		matched, err := MatchRequestDSL(req, p.options.RequestDSL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not evaluate request dsl: %s\n", err)
 		}
-		matched, _ := v.(bool)
-		boolSlice = append(boolSlice, err == nil && matched)
-	}
-	// evaluate bool array to get match status
-	if len(boolSlice) > 0 {
-		tmp := util.EvalBoolSlice(boolSlice)
-		userData.Match = &tmp
+		userData.Match = &matched
 	}
 
 	ctx.Set("user-data", userData)
@@ -398,8 +390,14 @@ func matchClientProto(resp *http.Response) {
 	}
 }
 
-// MatchReplaceRequest strings or regex
+// MatchReplaceRequest applies the -request-match-replace-dsl rules to req.
 func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
+	return MatchReplaceRequest(req, p.options.RequestMatchReplaceDSL)
+}
+
+// MatchReplaceRequest rewrites req with match-replace DSL expressions, applied
+// in order to its dump in the "request" variable.
+func MatchReplaceRequest(req *http.Request, exprs []string) error {
 	// lazy mode - dump request
 	reqdump, err := httputil.DumpRequest(req, true)
 	if err != nil {
@@ -409,7 +407,7 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 	// lazy mode - ninja level - elaborate
 	m := make(map[string]interface{})
 	m["request"] = string(reqdump)
-	for _, expr := range p.options.RequestMatchReplaceDSL {
+	for _, expr := range exprs {
 		v, err := dsl.EvalExpr(expr, m)
 		if err != nil {
 			return err
@@ -439,6 +437,24 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 	req.URL = requestNew.URL
 
 	return nil
+}
+
+// MatchRequestDSL reports whether req matches every request DSL expression.
+func MatchRequestDSL(req *http.Request, exprs []string) (bool, error) {
+	m, err := util.HTTPRequestToMap(req)
+	if err != nil {
+		return false, err
+	}
+	for _, expr := range exprs {
+		v, err := dsl.EvalExpr(expr, m)
+		if err != nil {
+			return false, err
+		}
+		if matched, _ := v.(bool); !matched {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // MatchReplaceRequest strings or regex
