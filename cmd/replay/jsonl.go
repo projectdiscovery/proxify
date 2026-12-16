@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
+	"github.com/projectdiscovery/proxify"
 	"github.com/projectdiscovery/proxify/pkg/types"
 )
 
-func runJSONL(path, proxy string) error {
+func runJSONL(path, proxy string, rules requestRules) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -38,13 +40,44 @@ func runJSONL(path, proxy string) error {
 		// Redirects were captured as separate requests and replay on their own.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return replayJSONL(f, client, os.Stdout)
+	return replayJSONL(f, client, os.Stdout, rules)
 }
 
-// replayJSONL resends every request in proxify JSONL output, in order, and
-// writes one status line per request to out. A request that fails to send is
-// reported and skipped; a line that is not valid JSON stops the replay.
-func replayJSONL(in io.Reader, client *http.Client, out io.Writer) error {
+// requestRules selects and edits requests before they are sent, with the same
+// DSL as proxify's -request-dsl and -request-match-replace-dsl.
+type requestRules struct {
+	filter       []string
+	matchReplace []string
+}
+
+// apply reports whether req should be sent, after editing it in place.
+func (r requestRules) apply(req *http.Request) (bool, error) {
+	if len(r.filter) > 0 {
+		if matched, err := proxify.MatchRequestDSL(req, r.filter); err != nil || !matched {
+			return false, err
+		}
+	}
+	if len(r.matchReplace) > 0 {
+		// An absolute request line keeps the target in the dump the rules
+		// edit, so they can also send the request to another host.
+		req.RequestURI = req.URL.String()
+		// Without it the edited dump cannot delimit its body, and match-replace
+		// keeps it in step with the edited body.
+		req.Header.Set("Content-Length", strconv.FormatInt(req.ContentLength, 10))
+		err := proxify.MatchReplaceRequest(req, r.matchReplace)
+		req.RequestURI = ""
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// replayJSONL resends the requests in proxify JSONL output that pass rules, in
+// order, and writes one status line per request to out. A request that fails
+// to send is reported and skipped; a line that is not valid JSON, or a rule
+// that fails to evaluate, stops the replay.
+func replayJSONL(in io.Reader, client *http.Client, out io.Writer, rules requestRules) error {
 	r := bufio.NewReader(in)
 	for lineNo := 1; ; lineNo++ {
 		line, readErr := r.ReadBytes('\n')
@@ -57,7 +90,13 @@ func replayJSONL(in io.Reader, client *http.Client, out io.Writer) error {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
 			if record.Request != nil && record.Request.Raw != "" {
-				_, _ = fmt.Fprintln(out, replayOne(client, record))
+				status, err := replayOne(client, record, rules)
+				if err != nil {
+					return fmt.Errorf("line %d: %w", lineNo, err)
+				}
+				if status != "" {
+					_, _ = fmt.Fprintln(out, status)
+				}
 			}
 		}
 		if readErr != nil {
@@ -66,18 +105,23 @@ func replayJSONL(in io.Reader, client *http.Client, out io.Writer) error {
 	}
 }
 
-func replayOne(client *http.Client, record types.HTTPRequestResponseLog) string {
+// replayOne returns the status line for record, or "" when rules skip it.
+func replayOne(client *http.Client, record types.HTTPRequestResponseLog, rules requestRules) (string, error) {
 	req, err := recordToRequest(record)
 	if err != nil {
-		return fmt.Sprintf("[error] %s: %s", record.URL, err)
+		return fmt.Sprintf("[error] %s: %s", record.URL, err), nil
 	}
+	if send, err := rules.apply(req); !send {
+		return "", err
+	}
+	target := req.URL.String()
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Sprintf("[error] %s %s: %s", req.Method, record.URL, err)
+		return fmt.Sprintf("[error] %s %s: %s", req.Method, target, err), nil
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	return fmt.Sprintf("[%d] %s %s", resp.StatusCode, req.Method, record.URL)
+	return fmt.Sprintf("[%d] %s %s", resp.StatusCode, req.Method, target), nil
 }
 
 // recordToRequest rebuilds a client request from the raw dump, which carries

@@ -51,7 +51,7 @@ func TestReplayJSONL(t *testing.T) {
 	}, "\n")
 
 	var out bytes.Buffer
-	if err := replayJSONL(strings.NewReader(input), srv.Client(), &out); err != nil {
+	if err := replayJSONL(strings.NewReader(input), srv.Client(), &out, requestRules{}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"GET /a?q=1 one ", "POST /b two payload"}
@@ -65,7 +65,56 @@ func TestReplayJSONL(t *testing.T) {
 }
 
 func TestReplayJSONLRejectsMalformedLine(t *testing.T) {
-	err := replayJSONL(strings.NewReader("{not json"), http.DefaultClient, io.Discard)
+	err := replayJSONL(strings.NewReader("{not json"), http.DefaultClient, io.Discard, requestRules{})
+	if err == nil || !strings.Contains(err.Error(), "line 1") {
+		t.Fatalf("err = %v, want a line 1 error", err)
+	}
+}
+
+func TestReplayJSONLRules(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	record := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			got = append(got, name+" "+r.Method+" "+r.URL.RequestURI()+" "+string(body))
+			mu.Unlock()
+		}
+	}
+	captured := httptest.NewServer(record("captured"))
+	defer captured.Close()
+	other := httptest.NewServer(record("other"))
+	defer other.Close()
+
+	static, _ := http.NewRequest(http.MethodGet, captured.URL+"/static/app.js", http.NoBody)
+	api, _ := http.NewRequest(http.MethodPost, captured.URL+"/api/users", strings.NewReader("role=user"))
+	input := jsonlRecord(t, static) + "\n" + jsonlRecord(t, api)
+
+	rules := requestRules{
+		filter: []string{`contains(path, "/api/")`},
+		matchReplace: []string{
+			`replace(request, "role=user", "role=admin")`,
+			// The request line is absolute, so a rule can send it elsewhere.
+			`replace(request, "` + captured.Listener.Addr().String() + `", "` + other.Listener.Addr().String() + `")`,
+		},
+	}
+	var out bytes.Buffer
+	if err := replayJSONL(strings.NewReader(input), http.DefaultClient, &out, rules); err != nil {
+		t.Fatal(err)
+	}
+	want := "other POST /api/users role=admin"
+	if strings.Join(got, "|") != want {
+		t.Fatalf("servers received %q, want %q", got, want)
+	}
+	if !strings.Contains(out.String(), other.URL+"/api/users") {
+		t.Fatalf("output %q does not show the edited target", out.String())
+	}
+}
+
+func TestReplayJSONLRejectsBadRule(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/", http.NoBody)
+	err := replayJSONL(strings.NewReader(jsonlRecord(t, req)), http.DefaultClient, io.Discard, requestRules{filter: []string{"nosuchfunc(path)"}})
 	if err == nil || !strings.Contains(err.Error(), "line 1") {
 		t.Fatalf("err = %v, want a line 1 error", err)
 	}

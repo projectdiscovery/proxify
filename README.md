@@ -305,6 +305,13 @@ replay -jsonl proxify_logs.jsonl
 replay -jsonl proxify_logs.jsonl -proxy http://127.0.0.1:8888
 ```
 
+`-request-dsl` resends only the requests that match, and `-request-match-replace-dsl` edits them first, with the same DSL as proxify. Both can be repeated. The rules see the request with an absolute request line, so they can also send it to another host.
+
+```shell
+replay -jsonl proxify_logs.jsonl -request-dsl "contains(path, '/api/')" -request-match-replace-dsl "replace(request, 'session=user', 'session=admin')"
+replay -jsonl proxify_logs.jsonl -request-match-replace-dsl "replace(request, 'api.example.com', 'staging.example.com')"
+```
+
 ### Installing SSL Certificate
 
 A certificate authority is generated for proxify which is stored in `~/.config/proxify/` by default; use `-config-directory` to change it. The generated certificate can be imported by visiting [http://proxify/cacert](http://proxify/cacert) in a browser connected to proxify. 

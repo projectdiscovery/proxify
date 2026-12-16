@@ -36,6 +36,8 @@ type Options struct {
 	ConfigDir                string
 	JSONL                    string
 	Proxy                    string
+	RequestDSL               []string
+	RequestMatchReplaceDSL   []string
 }
 
 func main() {
@@ -49,10 +51,12 @@ func main() {
 	flag.StringVar(&options.ConfigDir, "config-directory", filepath.Join(homeDir, ".config", "proxify"), "Directory holding the proxify CA")
 	flag.StringVar(&options.JSONL, "jsonl", "", "Resend the requests in a proxify JSONL output file")
 	flag.StringVar(&options.Proxy, "proxy", "", "Proxy for -jsonl requests, such as a proxify listener to apply its rules")
+	flag.Func("request-dsl", "Only resend -jsonl requests matching this DSL expression (repeatable)", appendTo(&options.RequestDSL))
+	flag.Func("request-match-replace-dsl", "Edit -jsonl requests with this match-replace DSL expression before sending (repeatable)", appendTo(&options.RequestMatchReplaceDSL))
 	flag.Parse()
 
 	if options.JSONL != "" {
-		if err := runJSONL(options.JSONL, options.Proxy); err != nil {
+		if err := runJSONL(options.JSONL, options.Proxy, requestRules{filter: options.RequestDSL, matchReplace: options.RequestMatchReplaceDSL}); err != nil {
 			gologger.Fatal().Msgf("%s\n", err)
 		}
 		return
@@ -121,6 +125,13 @@ func main() {
 	err = filepath.Walk(root, visit())
 	if err != nil {
 		log.Fatal(err)
+	}
+}
+
+func appendTo(values *[]string) func(string) error {
+	return func(v string) error {
+		*values = append(*values, v)
+		return nil
 	}
 }
 
