@@ -309,8 +309,11 @@ func (l *Logger) AsyncWrite() {
 			}
 		}
 
-		if l.dedupe != nil && l.dedupe.skip(transaction.martianID, httpData) {
-			continue
+		if l.dedupe != nil {
+			filtered := l.sWriter != nil && httpData.Userdata.Match != nil && !*httpData.Userdata.Match
+			if l.dedupe.skip(transaction.martianID, httpData, filtered) {
+				continue
+			}
 		}
 
 		l.writeHAR(transaction, httpData)

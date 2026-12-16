@@ -2,7 +2,9 @@ package logger
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"hash"
 	"io"
 	"net/http"
 	"sync"
@@ -28,13 +30,18 @@ type bodyCapture struct {
 	err             error
 	capturedTrailer http.Header
 	done            chan struct{}
+	hash            hash.Hash
+	fullDone        chan struct{}
+	fullSum         [sha256.Size]byte
+	hashed          bool
 }
 
 func captureBody(body io.ReadCloser, trailer http.Header, limit int) *bodyCapture {
-	c := &bodyCapture{original: body, trailer: trailer, limit: limit, done: make(chan struct{})}
+	c := &bodyCapture{original: body, trailer: trailer, limit: limit, done: make(chan struct{}), hash: sha256.New(), fullDone: make(chan struct{})}
 	if body == nil || body == http.NoBody {
 		c.original = http.NoBody
 		c.finish(nil)
+		c.finishHashLocked()
 	}
 
 	return c
@@ -50,6 +57,10 @@ func (c *bodyCapture) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	c.activeReads--
 
+	if n > 0 {
+		c.hash.Write(p[:n])
+	}
+
 	if !c.complete {
 		size := n
 		if c.limit > 0 && size > c.limit-len(c.data) {
@@ -60,6 +71,10 @@ func (c *bodyCapture) Read(p []byte) (int, error) {
 		if err != nil || c.closed || (c.limit > 0 && len(c.data) == c.limit) {
 			c.finish(err)
 		}
+	}
+
+	if err != nil || c.closed {
+		c.finishHashLocked()
 	}
 
 	c.mu.Unlock()
@@ -75,10 +90,38 @@ func (c *bodyCapture) Close() error {
 	c.closed = true
 	if c.activeReads == 0 {
 		c.finish(nil)
+		c.finishHashLocked()
 	}
 	c.mu.Unlock()
 
 	return err
+}
+
+func (c *bodyCapture) finishHashLocked() {
+	if c.hashed {
+		return
+	}
+	c.hashed = true
+	c.hash.Sum(c.fullSum[:0])
+	close(c.fullDone)
+}
+
+func (c *bodyCapture) digest() [sha256.Size]byte {
+	timer := time.NewTimer(bodyCaptureWait)
+	defer timer.Stop()
+
+	select {
+	case <-c.fullDone:
+	case <-timer.C:
+		c.mu.Lock()
+		c.finishHashLocked()
+		c.mu.Unlock()
+	}
+
+	c.mu.Lock()
+	sum := c.fullSum
+	c.mu.Unlock()
+	return sum
 }
 
 // finish runs under mu, or during construction before the wrapper is published.
