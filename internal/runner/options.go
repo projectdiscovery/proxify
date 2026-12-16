@@ -64,6 +64,7 @@ type Options struct {
 	Inspect                     goflags.StringSlice
 	Auth                        string
 	Reverse                     string
+	Transparent                 bool
 	MaxSize                     int
 	DisableUpdateCheck          bool // DisableUpdateCheck disables automatic update check
 	OutputJsonl                 bool // OutputJsonl outputs data in JSONL format
@@ -110,6 +111,7 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringVarP(&options.DNSMapping, "dns-mapping", "dm", "", "Domain to IP DNS mapping (eg domain:ip,domain:ip,..)"),
 		flagSet.StringVarP(&options.DNSFallbackResolver, "resolver", "r", "", "Custom DNS resolvers to use (ip:port)"),
 		flagSet.StringVar(&options.Reverse, "reverse", "", "Reverse proxy mode: forward every request on the HTTP listener to this URL (eg https://api.example.com)"),
+		flagSet.BoolVar(&options.Transparent, "transparent", false, "Transparent proxy mode: also accept requests redirected to the HTTP listener by a firewall rule and route them by Host header, intercepting TLS by SNI"),
 	)
 
 	flagSet.CreateGroup("proxy", "Proxy",
@@ -162,6 +164,13 @@ func ParseOptions() (*Options, error) {
 	// Reverse mode clients are not proxy-aware and never send Proxy-Authorization.
 	if options.Reverse != "" && options.Auth != "" {
 		return nil, errors.New("can't use -reverse and -auth at the same time")
+	}
+	if options.Transparent && options.Reverse != "" {
+		return nil, errors.New("can't use -transparent and -reverse at the same time")
+	}
+	// Redirected clients never send Proxy-Authorization either.
+	if options.Transparent && options.Auth != "" {
+		return nil, errors.New("can't use -transparent and -auth at the same time")
 	}
 
 	if len(options.UpstreamHTTPProxies) > 0 && len(options.UpstreamSOCKS5Proxies) > 0 {
