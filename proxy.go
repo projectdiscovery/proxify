@@ -40,6 +40,10 @@ import (
 type OnRequestFunc func(req *http.Request, ctx *martian.Context) error
 type OnResponseFunc func(resp *http.Response, ctx *martian.Context) error
 
+// defaultMappingDNSAddr is the loopback listener used when a DNS mapping is
+// configured without -dns-addr.
+const defaultMappingDNSAddr = "127.0.0.1:10053"
+
 type Options struct {
 	DumpRequest                 bool
 	DumpResponse                bool
@@ -132,6 +136,9 @@ func NewProxy(options *Options) (*Proxy, error) {
 	fastdialerOptions.EnableFallback = true
 	fastdialerOptions.Deny = options.Deny
 	fastdialerOptions.Allow = options.Allow
+	if options.ListenDNSAddr == "" && options.DNSMapping != "" {
+		options.ListenDNSAddr = defaultMappingDNSAddr
+	}
 	if options.ListenDNSAddr != "" {
 		host, port, err := net.SplitHostPort(options.ListenDNSAddr)
 		if err != nil {
@@ -147,9 +154,10 @@ func NewProxy(options *Options) (*Proxy, error) {
 		if err != nil {
 			return nil, err
 		}
-		// System resolvers come first otherwise, and one that answers the name would
-		// bypass -dns-mapping.
+		// System resolvers and the hosts file come first otherwise, and either
+		// one that answers the name would bypass -dns-mapping.
 		fastdialerOptions.ResolversFile = false
+		fastdialerOptions.HostsFile = false
 		fastdialerOptions.BaseResolvers = []string{net.JoinHostPort(host, port)}
 	}
 

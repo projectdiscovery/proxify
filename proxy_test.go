@@ -263,7 +263,6 @@ func TestProxyDNSMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := fastdialer.DefaultOptions
-	fastdialer.DefaultOptions.HostsFile = false
 	fastdialer.DefaultOptions.MaxRetries = 1
 	t.Cleanup(func() { fastdialer.DefaultOptions = original })
 	for _, addr := range []string{"127.0.0.1:0", "127.0.0.2:0", "0.0.0.0:0", "[::1]:0", "[::]:0"} {
@@ -275,7 +274,7 @@ func TestProxyDNSMapping(t *testing.T) {
 			defer func() { _ = pc.Close() }()
 			p, err := NewProxy(&Options{
 				ListenDNSAddr: pc.LocalAddr().String(),
-				DNSMapping:    "proxify-mapping.test:192.0.2.123, proxify-v6.test:2001:db8::123, example.com:192.0.2.124",
+				DNSMapping:    "proxify-mapping.test:192.0.2.123, proxify-v6.test:2001:db8::123, example.com:192.0.2.124, localhost:192.0.2.125",
 				Elastic:       &elastic.Options{},
 				Kafka:         &kafka.Options{},
 			})
@@ -313,7 +312,59 @@ func TestProxyDNSMapping(t *testing.T) {
 			if len(data.A) != 1 || data.A[0] != "192.0.2.124" {
 				t.Fatalf("mapped A records for a public name = %v, want [192.0.2.124]", data.A)
 			}
+			// A hosts file entry must not override the mapping either.
+			data, err = p.Dialer.GetDNSData("localhost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data.A) != 1 || data.A[0] != "192.0.2.125" {
+				t.Fatalf("mapped A records for a hosts file name = %v, want [192.0.2.125]", data.A)
+			}
 		})
+	}
+}
+
+func TestProxyDNSMappingWithoutListenAddr(t *testing.T) {
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	original := fastdialer.DefaultOptions
+	fastdialer.DefaultOptions.MaxRetries = 1
+	t.Cleanup(func() { fastdialer.DefaultOptions = original })
+	p, err := NewProxy(&Options{
+		DNSMapping: "example.com:192.0.2.124",
+		Elastic:    &elastic.Options{},
+		Kafka:      &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	if p.dnsServer == nil {
+		t.Fatal("DNS server was not created for -dns-mapping without -dns-addr")
+	}
+	defer p.dnsServer.Close()
+	defer p.Dialer.Close()
+	if _, err := p.Dialer.GetDNSDataFromCache("localhost"); err == nil {
+		t.Fatal("hosts file entry still overrides the DNS mapping")
+	}
+	pc, err := net.ListenPacket("udp", p.options.ListenDNSAddr)
+	if err != nil {
+		t.Skipf("UDP listener unavailable: %v", err)
+	}
+	defer func() { _ = pc.Close() }()
+	server := &dns.Server{PacketConn: pc, Handler: p.dnsServer}
+	started := make(chan struct{})
+	server.NotifyStartedFunc = func() { close(started) }
+	go func() { _ = server.ActivateAndServe() }()
+	<-started
+	defer func() { _ = server.Shutdown() }()
+	data, err := p.Dialer.GetDNSData("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.A) != 1 || data.A[0] != "192.0.2.124" {
+		t.Fatalf("mapped A records = %v, want [192.0.2.124]", data.A)
 	}
 }
 

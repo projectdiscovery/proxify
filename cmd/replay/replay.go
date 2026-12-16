@@ -132,9 +132,10 @@ func newDialer(dnsAddr string) (*fastdialer.Dialer, error) {
 	}
 	opts := fastdialer.DefaultOptions
 	opts.MaxRetries = 1
-	// System resolvers come first otherwise, and one that answers the name would
-	// bypass the replay DNS server.
+	// System resolvers and the hosts file come first otherwise, and either one
+	// that answers the name would bypass the replay DNS server.
 	opts.ResolversFile = false
+	opts.HostsFile = false
 	opts.BaseResolvers = []string{resolver}
 	return fastdialer.NewDialer(opts)
 }

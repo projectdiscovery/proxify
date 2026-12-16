@@ -73,6 +73,17 @@ func TestDialerResolvesThroughDNSListener(t *testing.T) {
 	}
 }
 
+func TestDialerIgnoresHostsFile(t *testing.T) {
+	dialer, err := newDialer("127.0.0.1:10000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dialer.Close)
+	if _, err := dialer.GetDNSDataFromCache("localhost"); err == nil {
+		t.Fatal("hosts file entry still shadows the replay DNS server")
+	}
+}
+
 func TestLocalResolver(t *testing.T) {
 	tests := map[string]string{
 		"127.0.0.1:5353": "127.0.0.1:5353",
