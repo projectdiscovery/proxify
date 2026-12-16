@@ -35,6 +35,9 @@ func (p *Proxy) tapGRPC(body io.ReadCloser, h http.Header, url, direction string
 		return body
 	}
 	stream := grpcstream.NewStream(strings.ToLower(strings.TrimSpace(h.Get("Grpc-Encoding"))), func(m grpcstream.Message) {
+		if userData.Match != nil && !*userData.Match {
+			return
+		}
 		p.logger.LogGRPCMessage(url, userData, types.GRPCMessage{
 			Direction:  direction,
 			Length:     m.Length,

@@ -151,3 +151,14 @@ func TestDecodeGRPC(t *testing.T) {
 		t.Fatalf("decoded %v from text", got)
 	}
 }
+
+func TestTapGRPCSkipsFilteredMessages(t *testing.T) {
+	match := false
+	p := &Proxy{}
+	body := io.NopCloser(bytes.NewReader(grpcFrame("\x0a\x02hi")))
+	header := http.Header{"Content-Type": []string{"application/grpc"}}
+	tap := p.tapGRPC(body, header, "https://example.com/test.Echo/Say", "client", types.UserData{Match: &match})
+	if _, err := io.ReadAll(tap); err != nil {
+		t.Fatal(err)
+	}
+}
