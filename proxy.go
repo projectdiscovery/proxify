@@ -76,6 +76,7 @@ type Options struct {
 	ClientCert                  string
 	ClientKey                   string
 	Reverse                     string
+	Transparent                 bool
 	Inspect                     []string
 	Auth                        string
 	UpstreamProxyRequestsNumber int
@@ -535,8 +536,8 @@ func (p *Proxy) Run() error {
 		if err != nil {
 			gologger.Fatal().Msgf("failed to setup listener got %v", err)
 		}
-		if p.reverse != nil {
-			l = &sniffTLSListener{Listener: l, config: certs.GetMitMConfig().TLS()}
+		if p.reverse != nil || p.options.Transparent {
+			l = newSniffTLSListener(l, certs.GetMitMConfig().TLS())
 		}
 		p.listenAddr = l.Addr().String()
 		wg.Add(1)
