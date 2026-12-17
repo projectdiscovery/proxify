@@ -69,6 +69,12 @@ func TestDialerResolvesThroughDNSListener(t *testing.T) {
 			if err != nil || !slices.Contains(data.A, "127.0.0.1") {
 				t.Fatalf("lookup through the DNS listener at %s: %v %v", addr, data, err)
 			}
+			// System DNS answers this name, so only the listener's answer proves
+			// it is not bypassed; AAAA catches the other rotated resolver.
+			data, err = dialer.GetDNSData("example.com")
+			if err != nil || !slices.Equal(data.A, []string{"127.0.0.1"}) || len(data.AAAA) != 0 {
+				t.Fatalf("public name bypassed the DNS listener at %s: %v %v", addr, data, err)
+			}
 		})
 	}
 }
