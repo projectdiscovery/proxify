@@ -113,18 +113,20 @@ func TestUpstreamRoundRobinDialerClampsRequestsNumber(t *testing.T) {
 		{"max int32", math.MaxInt32, single},
 	}
 	if int64(math.MaxInt32)+1 <= int64(math.MaxInt) {
+		above := int64(math.MaxInt32) + 1
 		tests = append(tests, struct {
 			name     string
 			requests int
 			want     []string
-		}{"above int32", int(int64(math.MaxInt32) + 1), single})
+		}{"above int32", int(above), single})
 	}
 	if int64(1)<<32 <= int64(math.MaxInt) {
+		wraps := int64(1) << 32
 		tests = append(tests, struct {
 			name     string
 			requests int
 			want     []string
-		}{"wraps to zero", int(int64(1) << 32), single})
+		}{"wraps to zero", int(wraps), single})
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
