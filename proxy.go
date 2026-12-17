@@ -173,7 +173,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 	}
 
 	if len(options.UpstreamHTTPProxies) > 0 {
-		proxyDialer, err := newHTTPProxyRoundRobinDialer(options.UpstreamHTTPProxies)
+		proxyDialer, err := newHTTPProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamHTTPProxies)
 		if err != nil {
 			return nil, err
 		}
@@ -181,7 +181,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 	}
 
 	if len(options.UpstreamSOCKS5Proxies) > 0 {
-		dialer, err := newSOCKS5ProxyRoundRobinDialer(options.UpstreamSOCKS5Proxies)
+		dialer, err := newSOCKS5ProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamSOCKS5Proxies)
 		if err != nil {
 			return nil, err
 		}
