@@ -59,6 +59,8 @@ type Logger struct {
 	harLogger  *har.Logger
 	dedupe     *dedupe
 	writeDone  chan struct{}
+	pending    sync.WaitGroup
+	stop       chan struct{}
 
 	// WebSocket and gRPC streams outlive their request and may log after Close.
 	closeMu sync.RWMutex
@@ -70,6 +72,7 @@ func NewLogger(options *OptionsLogger) *Logger {
 	logger := &Logger{
 		options:    options,
 		asyncqueue: make(chan logTransaction, 1000),
+		stop:       make(chan struct{}),
 	}
 	if options.Elastic.Addr != "" {
 		store, err := elastic.New(options.Elastic)
@@ -153,13 +156,29 @@ func requestMartianID(req *http.Request) string {
 	return ctx.ID()
 }
 
+func (l *Logger) startPending() bool {
+	l.closeMu.RLock()
+	defer l.closeMu.RUnlock()
+	if l.closed {
+		return false
+	}
+	l.pending.Add(1)
+	return true
+}
+
+func (l *Logger) sendTransaction(transaction logTransaction) {
+	// Close waits for pending goroutines before closing asyncqueue, so every
+	// transaction started before Close is still written.
+	l.asyncqueue <- transaction
+}
+
 // LogRequest and user data
 func (l *Logger) LogRequest(req *http.Request, userdata types.UserData) error {
 	if req == nil {
 		return nil
 	}
 
-	body := captureBody(req.Body, req.Trailer, maxLoggedRequestBody)
+	body := captureBodyHash(req.Body, req.Trailer, maxLoggedRequestBody, l.dedupe != nil)
 	if req.Body != nil && req.Body != http.NoBody {
 		req.Body = body
 	}
@@ -167,11 +186,26 @@ func (l *Logger) LogRequest(req *http.Request, userdata types.UserData) error {
 	*req = *req.WithContext(context.WithValue(req.Context(), requestBodyKey{}, body))
 	loggedReq := req.Clone(req.Context())
 	loggedReq.Body = http.NoBody
-	l.asyncqueue <- logTransaction{
+	transaction := logTransaction{
 		HTTPTransaction: types.HTTPTransaction{Userdata: userdata, Request: loggedReq},
 		requestBody:     body,
 		martianID:       requestMartianID(req),
 	}
+	if l.dedupe == nil {
+		l.asyncqueue <- transaction
+		return nil
+	}
+	body.queued = make(chan struct{})
+	if !l.startPending() {
+		close(body.queued)
+		return nil
+	}
+	go func() {
+		defer l.pending.Done()
+		body.digestUntil(l.stop)
+		l.sendTransaction(transaction)
+		close(body.queued)
+	}()
 
 	return nil
 }
@@ -244,12 +278,24 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		}
 	}
 
-	l.asyncqueue <- logTransaction{
+	transaction := logTransaction{
 		HTTPTransaction: types.HTTPTransaction{Userdata: userdata, Response: loggedResp, Request: loggedResp.Request},
 		requestBody:     requestBody,
 		responseBody:    responseBody,
 		martianID:       martianID,
 	}
+	if l.dedupe == nil || requestBody == nil || requestBody.queued == nil {
+		l.asyncqueue <- transaction
+		return nil
+	}
+	if !l.startPending() {
+		return nil
+	}
+	go func() {
+		defer l.pending.Done()
+		<-requestBody.queued
+		l.sendTransaction(transaction)
+	}()
 
 	return nil
 }
@@ -309,14 +355,20 @@ func (l *Logger) AsyncWrite() {
 			}
 		}
 
+		var dupResponse bool
 		if l.dedupe != nil {
-			filtered := l.sWriter != nil && httpData.Userdata.Match != nil && !*httpData.Userdata.Match
-			if l.dedupe.skip(transaction.martianID, httpData, filtered) {
-				continue
+			if httpData.Response == nil {
+				if l.dedupe.skipRequest(transaction.martianID, httpData.Request) {
+					continue
+				}
+			} else {
+				dupResponse = l.dedupe.skipResponse(transaction.martianID)
 			}
 		}
 
-		l.writeHAR(transaction, httpData)
+		if !dupResponse {
+			l.writeHAR(transaction, httpData)
+		}
 
 		if httpData.Request == nil {
 			// we can't do anything without request
@@ -331,7 +383,9 @@ func (l *Logger) AsyncWrite() {
 		}
 
 		// debug log request if true
-		l.debugLogRequest(reqDump, httpData.Request)
+		if !dupResponse {
+			l.debugLogRequest(reqDump, httpData.Request)
+		}
 
 		var respChain *pdhttpUtils.ResponseChain
 		if httpData.Response != nil {
@@ -344,7 +398,7 @@ func (l *Logger) AsyncWrite() {
 		}
 
 		// debug log response if true
-		if respChain != nil {
+		if respChain != nil && !dupResponse {
 			if err := l.debugLogResponse(respChain); err != nil {
 				gologger.Warning().Msgf("Error while logging response: %s", err)
 			}
@@ -352,49 +406,45 @@ func (l *Logger) AsyncWrite() {
 
 		// first write to structured writer
 		if l.sWriter != nil {
-			func() {
-				// if matchers were given only store those that match
-				if httpData.Userdata.Match != nil {
-					if !*httpData.Userdata.Match {
+			filtered := httpData.Userdata.Match != nil && !*httpData.Userdata.Match
+			if !filtered && (l.dedupe == nil || httpData.Response == nil || !l.dedupe.skipWriter(httpData.Request)) {
+				func() {
+					sData := &types.HTTPRequestResponseLog{
+						Timestamp: time.Now().Format(time.RFC3339),
+						URL:       httpData.Request.URL.String(),
+					}
+
+					defer func() {
+						if sData.Response != nil {
+							// write to structured writer with whatever data we have
+							err := l.sWriter.Write(sData)
+							if err != nil {
+								gologger.Warning().Msgf("Error while logging: %s", err)
+							}
+						}
+					}()
+
+					sRequest, err := types.NewHttpRequestData(httpData.Request)
+					if err != nil {
+						gologger.Warning().Msgf("Error while creating request: %s", err)
 						return
 					}
-				}
 
-				sData := &types.HTTPRequestResponseLog{
-					Timestamp: time.Now().Format(time.RFC3339),
-					URL:       httpData.Request.URL.String(),
-				}
-
-				defer func() {
-					if sData.Response != nil {
-						// write to structured writer with whatever data we have
-						err := l.sWriter.Write(sData)
+					sData.Request = sRequest
+					if respChain != nil {
+						sResponse, err := types.NewHttpResponseData(respChain)
 						if err != nil {
-							gologger.Warning().Msgf("Error while logging: %s", err)
+							gologger.Warning().Msgf("Error while creating response: %s", err)
 						}
+
+						sData.Response = sResponse
 					}
 				}()
-
-				sRequest, err := types.NewHttpRequestData(httpData.Request)
-				if err != nil {
-					gologger.Warning().Msgf("Error while creating request: %s", err)
-					return
-				}
-
-				sData.Request = sRequest
-				if respChain != nil {
-					sResponse, err := types.NewHttpResponseData(respChain)
-					if err != nil {
-						gologger.Warning().Msgf("Error while creating response: %s", err)
-					}
-
-					sData.Response = sResponse
-				}
-			}()
+			}
 		}
 
 		// write to other writers
-		if len(l.Store) > 0 {
+		if !dupResponse && len(l.Store) > 0 {
 			// write request first
 			outputData := httpData
 			// outputData.Data = reqDump
@@ -418,6 +468,10 @@ func (l *Logger) Close() {
 	l.closeMu.Lock()
 	l.closed = true
 	l.closeMu.Unlock()
+	if l.stop != nil {
+		close(l.stop)
+	}
+	l.pending.Wait()
 	close(l.asyncqueue)
 	if l.writeDone != nil {
 		<-l.writeDone

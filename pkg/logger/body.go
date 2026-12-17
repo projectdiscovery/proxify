@@ -34,10 +34,19 @@ type bodyCapture struct {
 	fullDone        chan struct{}
 	fullSum         [sha256.Size]byte
 	hashed          bool
+	queued          chan struct{}
 }
 
 func captureBody(body io.ReadCloser, trailer http.Header, limit int) *bodyCapture {
-	c := &bodyCapture{original: body, trailer: trailer, limit: limit, done: make(chan struct{}), hash: sha256.New(), fullDone: make(chan struct{})}
+	return captureBodyHash(body, trailer, limit, false)
+}
+
+func captureBodyHash(body io.ReadCloser, trailer http.Header, limit int, withHash bool) *bodyCapture {
+	c := &bodyCapture{original: body, trailer: trailer, limit: limit, done: make(chan struct{})}
+	if withHash {
+		c.hash = sha256.New()
+		c.fullDone = make(chan struct{})
+	}
 	if body == nil || body == http.NoBody {
 		c.original = http.NoBody
 		c.finish(nil)
@@ -57,7 +66,7 @@ func (c *bodyCapture) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	c.activeReads--
 
-	if n > 0 {
+	if n > 0 && c.hash != nil {
 		c.hash.Write(p[:n])
 	}
 
@@ -98,7 +107,7 @@ func (c *bodyCapture) Close() error {
 }
 
 func (c *bodyCapture) finishHashLocked() {
-	if c.hashed {
+	if c.hash == nil || c.hashed {
 		return
 	}
 	c.hashed = true
@@ -106,22 +115,30 @@ func (c *bodyCapture) finishHashLocked() {
 	close(c.fullDone)
 }
 
-func (c *bodyCapture) digest() [sha256.Size]byte {
-	timer := time.NewTimer(bodyCaptureWait)
-	defer timer.Stop()
-
-	select {
-	case <-c.fullDone:
-	case <-timer.C:
-		c.mu.Lock()
-		c.finishHashLocked()
-		c.mu.Unlock()
+func (c *bodyCapture) digestUntil(stop <-chan struct{}) [sha256.Size]byte {
+	if c.hash == nil {
+		return [sha256.Size]byte{}
+	}
+	if stop == nil {
+		<-c.fullDone
+	} else {
+		select {
+		case <-c.fullDone:
+		case <-stop:
+			c.mu.Lock()
+			c.finishHashLocked()
+			c.mu.Unlock()
+		}
 	}
 
 	c.mu.Lock()
 	sum := c.fullSum
 	c.mu.Unlock()
 	return sum
+}
+
+func (c *bodyCapture) digest() [sha256.Size]byte {
+	return c.digestUntil(nil)
 }
 
 // finish runs under mu, or during construction before the wrapper is published.

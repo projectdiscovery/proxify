@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"io"
 	"net/http"
-
-	"github.com/projectdiscovery/proxify/pkg/types"
 )
 
 const maxDedupeEntries = 1 << 16
@@ -15,23 +13,38 @@ const maxDedupeEntries = 1 << 16
 // single AsyncWrite goroutine, which sees a request before its response.
 type dedupe struct {
 	seen map[[sha256.Size]byte]struct{}
+	// writerSeen tracks exchanges written to the structured writer, which only
+	// logs responses that match its filters.
+	writerSeen map[[sha256.Size]byte]struct{}
 	// dups holds the martian IDs of skipped requests, so their responses are
 	// skipped too.
 	dups map[string]struct{}
 }
 
 func newDedupe() *dedupe {
-	return &dedupe{seen: map[[sha256.Size]byte]struct{}{}, dups: map[string]struct{}{}}
+	return &dedupe{
+		seen:       map[[sha256.Size]byte]struct{}{},
+		writerSeen: map[[sha256.Size]byte]struct{}{},
+		dups:       map[string]struct{}{},
+	}
 }
 
-func (d *dedupe) addSeen(key [sha256.Size]byte) {
-	if len(d.seen) >= maxDedupeEntries {
-		for k := range d.seen {
-			delete(d.seen, k)
+func addSeenKey(seen map[[sha256.Size]byte]struct{}, key [sha256.Size]byte) {
+	if len(seen) >= maxDedupeEntries {
+		for k := range seen {
+			delete(seen, k)
 			break
 		}
 	}
-	d.seen[key] = struct{}{}
+	seen[key] = struct{}{}
+}
+
+func (d *dedupe) addSeen(key [sha256.Size]byte) {
+	addSeenKey(d.seen, key)
+}
+
+func (d *dedupe) addWriterSeen(key [sha256.Size]byte) {
+	addSeenKey(d.writerSeen, key)
 }
 
 func (d *dedupe) addDup(martianID string) {
@@ -44,28 +57,40 @@ func (d *dedupe) addDup(martianID string) {
 	d.dups[martianID] = struct{}{}
 }
 
-func (d *dedupe) skip(martianID string, data types.HTTPTransaction, filtered bool) bool {
+func (d *dedupe) skipRequest(martianID string, req *http.Request) bool {
 	// Without an ID a response cannot be matched to its request.
-	if martianID == "" || data.Request == nil {
+	if martianID == "" || req == nil {
 		return false
 	}
-	if data.Response != nil {
-		_, dup := d.dups[martianID]
-		if dup {
-			delete(d.dups, martianID)
-			return true
-		}
-		if filtered {
-			delete(d.seen, requestKey(data.Request))
-		}
-		return false
-	}
-	key := requestKey(data.Request)
+	key := requestKey(req)
 	if _, dup := d.seen[key]; dup {
 		d.addDup(martianID)
 		return true
 	}
 	d.addSeen(key)
+	return false
+}
+
+func (d *dedupe) skipResponse(martianID string) bool {
+	if martianID == "" {
+		return false
+	}
+	if _, dup := d.dups[martianID]; dup {
+		delete(d.dups, martianID)
+		return true
+	}
+	return false
+}
+
+func (d *dedupe) skipWriter(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	key := requestKey(req)
+	if _, seen := d.writerSeen[key]; seen {
+		return true
+	}
+	d.addWriterSeen(key)
 	return false
 }
 
