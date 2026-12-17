@@ -2,6 +2,7 @@ package proxify
 
 import (
 	"encoding/base64"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -92,6 +93,62 @@ func TestNewSOCKS5ProxyRoundRobinDialer(t *testing.T) {
 			}
 			if !test.shouldThrowErr && actual == nil {
 				t.Errorf("newSOCKS5ProxyRoundRobinDialer() actual = %v, expected non-nil", actual)
+			}
+		})
+	}
+}
+
+func TestUpstreamRoundRobinDialerClampsRequestsNumber(t *testing.T) {
+	alternating := []string{"http://a", "http://b", "http://a", "http://b", "http://a", "http://b"}
+	single := []string{"http://a", "http://a", "http://a", "http://a", "http://a", "http://a"}
+	tests := []struct {
+		name     string
+		requests int
+		want     []string
+	}{
+		{"zero", 0, alternating},
+		{"negative", -1, alternating},
+		{"min int32", math.MinInt32, alternating},
+		{"one", 1, alternating},
+		{"max int32", math.MaxInt32, single},
+	}
+	if int64(math.MaxInt32)+1 <= int64(math.MaxInt) {
+		tests = append(tests, struct {
+			name     string
+			requests int
+			want     []string
+		}{"above int32", int(int64(math.MaxInt32) + 1), single})
+	}
+	if int64(1)<<32 <= int64(math.MaxInt) {
+		tests = append(tests, struct {
+			name     string
+			requests int
+			want     []string
+		}{"wraps to zero", int(int64(1) << 32), single})
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			actual, err := newHTTPProxyRoundRobinDialer(test.requests, []string{"http://a", "http://b"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			httpTransport := actual.(*httpProxyRoundRobinDialer).transport
+			for i, want := range test.want {
+				if got := httpTransport.Next(); got != want {
+					t.Fatalf("http request %d: got %q, want %q", i+1, got, want)
+				}
+			}
+
+			socksActual, err := newSOCKS5ProxyRoundRobinDialer(test.requests, []string{"socks5://a", "socks5://b"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			socksTransport := socksActual.(*socks5ProxyRoundRobinDialer).robin
+			for i, want := range test.want {
+				want = strings.Replace(want, "http://", "socks5://", 1)
+				if got := socksTransport.Next(); got != want {
+					t.Fatalf("socks5 request %d: got %q, want %q", i+1, got, want)
+				}
 			}
 		})
 	}

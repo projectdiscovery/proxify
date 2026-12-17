@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,6 +13,16 @@ import (
 	rbtransport "github.com/projectdiscovery/roundrobin/transport"
 	"golang.org/x/net/proxy"
 )
+
+func clampRequestsNumber(requestsNumber int) int {
+	if requestsNumber < 1 {
+		return 1
+	}
+	if requestsNumber > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return requestsNumber
+}
 
 type httpProxyDialer struct {
 	proxyURL *url.URL
@@ -89,7 +100,7 @@ func newHTTPProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) 
 		dialers[proxyURL.String()] = dialer
 	}
 
-	robin, err := rbtransport.NewWithOptions(requestsNumber, toStringSlice(proxyURLs)...)
+	robin, err := rbtransport.NewWithOptions(clampRequestsNumber(requestsNumber), toStringSlice(proxyURLs)...)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +158,7 @@ func newSOCKS5ProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string
 		dialers[proxyURL.String()] = dialer
 	}
 
-	robin, err := rbtransport.NewWithOptions(requestsNumber, toStringSlice(proxyURLs)...)
+	robin, err := rbtransport.NewWithOptions(clampRequestsNumber(requestsNumber), toStringSlice(proxyURLs)...)
 	if err != nil {
 		return nil, err
 	}
