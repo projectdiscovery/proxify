@@ -188,21 +188,10 @@ func looksLikeMessage(b []byte) bool {
 	if n != 1 || num == 0 {
 		return false
 	}
-	switch typ {
-	case protowire.VarintType:
-		if len(b) == 2 && isWordByte(b[0]) {
-			return false
-		}
-		return true
-	case protowire.Fixed32Type, protowire.Fixed64Type, protowire.BytesType, protowire.StartGroupType:
-		return true
-	default:
-		return false
-	}
-}
-
-func isWordByte(c byte) bool {
-	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+	// Printable text often parses as varint or fixed fields ("en-US" is field
+	// 12 as fixed32), so only a length-delimited or group first field, whose
+	// length or end tag must line up, is taken as a sign of a message.
+	return typ == protowire.BytesType || typ == protowire.StartGroupType
 }
 
 func isText(b []byte) bool {

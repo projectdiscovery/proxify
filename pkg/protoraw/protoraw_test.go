@@ -369,3 +369,18 @@ func TestIsTextDoesNotCopy(t *testing.T) {
 		t.Fatalf("isText allocated %v times, want 0", allocs)
 	}
 }
+
+func TestDecodeKeepsShortTextAsText(t *testing.T) {
+	for _, value := range []string{"en-US", "8080", "haha", "abcdefghi"} {
+		var msg []byte
+		msg = tag(msg, 1, protowire.BytesType)
+		msg = protowire.AppendString(msg, value)
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatalf("%q: well-formed message was rejected", value)
+		}
+		if got, _ := fields["1"].(string); got != value {
+			t.Errorf("%q decoded as %#v, want text", value, fields["1"])
+		}
+	}
+}
