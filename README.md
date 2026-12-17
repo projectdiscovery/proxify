@@ -223,10 +223,10 @@ Each message sent over a WebSocket connection is written to the JSONL or YAML ou
 
 **gRPC messages**:
 
-Each message of a gRPC call is also written as its own record, after the request or response it belongs to. `direction` is `client` or `server` and `payload` is the base64 encoded protobuf message, decompressed first when it was sent with gzip. Messages over 1 MB are recorded with their `length` and `"truncated": true`.
+Each message of a gRPC call is also written as its own record, after the request or response it belongs to. `direction` is `client` or `server` and `payload` is the base64 encoded protobuf message, decompressed first when it was sent with gzip. `decoded` shows the message fields keyed by field number, read without the schema: numbers for varint and fixed fields, text, nested messages, or base64 for other bytes. Messages over 1 MB are recorded with their `length` and `"truncated": true`.
 
 ```json
-{"timestamp":"2026-12-07T19:00:01+03:00","url":"https://127.0.0.1:50051/helloworld.Greeter/SayHello","grpc":{"direction":"client","length":7,"payload":"CgVoZWxsbw=="}}
+{"timestamp":"2026-12-07T19:00:01+03:00","url":"https://127.0.0.1:50051/helloworld.Greeter/SayHello","grpc":{"direction":"client","length":7,"payload":"CgVoZWxsbw==","decoded":{"1":"hello"}}}
 ```
 
 ### Hostname mapping with Local DNS resolver
