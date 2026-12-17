@@ -69,6 +69,10 @@ func TestDialerResolvesThroughDNSListener(t *testing.T) {
 			if err != nil || !slices.Contains(data.A, "127.0.0.1") {
 				t.Fatalf("lookup through the DNS listener at %s: %v %v", addr, data, err)
 			}
+			data, err = dialer.GetDNSData("example.com")
+			if err != nil || !slices.Equal(data.A, []string{"127.0.0.1"}) || len(data.AAAA) != 0 {
+				t.Fatalf("system name through the DNS listener at %s: %v %v", addr, data, err)
+			}
 		})
 	}
 }
