@@ -258,6 +258,34 @@ func TestProxyForwardsPOSTBodyWithHAR(t *testing.T) {
 	}
 }
 
+func waitLocalDNS(t *testing.T, p *Proxy) {
+	t.Helper()
+	go func() { _ = p.dnsServer.Run() }()
+	host, port, err := net.SplitHostPort(p.dnsServer.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	target := net.JoinHostPort(host, port)
+	req := new(dns.Msg)
+	req.SetQuestion("ready.example.", dns.TypeA)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := dns.Exchange(req, target); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("DNS server at %s did not start", target)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestProxyDNSMapping(t *testing.T) {
 	if err := certs.LoadCerts(t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -267,13 +295,13 @@ func TestProxyDNSMapping(t *testing.T) {
 	t.Cleanup(func() { fastdialer.DefaultOptions = original })
 	for _, addr := range []string{"127.0.0.1:0", "127.0.0.2:0", "0.0.0.0:0", "[::1]:0", "[::]:0"} {
 		t.Run(addr, func(t *testing.T) {
-			pc, err := net.ListenPacket("udp", addr)
+			probe, err := net.ListenPacket("udp", addr)
 			if err != nil {
 				t.Skipf("UDP listener unavailable: %v", err)
 			}
-			defer func() { _ = pc.Close() }()
+			_ = probe.Close()
 			p, err := NewProxy(&Options{
-				ListenDNSAddr: pc.LocalAddr().String(),
+				ListenDNSAddr: addr,
 				DNSMapping:    "proxify-mapping.test:192.0.2.123, proxify-v6.test:2001:db8::123, example.com:192.0.2.124, localhost:192.0.2.125",
 				Elastic:       &elastic.Options{},
 				Kafka:         &kafka.Options{},
@@ -283,13 +311,7 @@ func TestProxyDNSMapping(t *testing.T) {
 			}
 			defer p.Stop()
 			defer p.Dialer.Close()
-			defer p.dnsServer.Close()
-			server := &dns.Server{PacketConn: pc, Handler: p.dnsServer}
-			started := make(chan struct{})
-			server.NotifyStartedFunc = func() { close(started) }
-			go func() { _ = server.ActivateAndServe() }()
-			<-started
-			defer func() { _ = server.Shutdown() }()
+			waitLocalDNS(t, p)
 			data, err := p.Dialer.GetDNSData("proxify-mapping.test")
 			if err != nil {
 				t.Fatal(err)
@@ -331,11 +353,17 @@ func TestProxyDNSMappingWithoutListenAddr(t *testing.T) {
 	original := fastdialer.DefaultOptions
 	fastdialer.DefaultOptions.MaxRetries = 1
 	t.Cleanup(func() { fastdialer.DefaultOptions = original })
-	p, err := NewProxy(&Options{
+	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("UDP listener unavailable: %v", err)
+	}
+	_ = probe.Close()
+	opts := &Options{
 		DNSMapping: "example.com:192.0.2.124",
 		Elastic:    &elastic.Options{},
 		Kafka:      &kafka.Options{},
-	})
+	}
+	p, err := NewProxy(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,28 +371,73 @@ func TestProxyDNSMappingWithoutListenAddr(t *testing.T) {
 	if p.dnsServer == nil {
 		t.Fatal("DNS server was not created for -dns-mapping without -dns-addr")
 	}
-	defer p.dnsServer.Close()
 	defer p.Dialer.Close()
+	if opts.ListenDNSAddr != "" {
+		t.Fatalf("NewProxy changed caller's ListenDNSAddr to %q", opts.ListenDNSAddr)
+	}
 	if _, err := p.Dialer.GetDNSDataFromCache("localhost"); err == nil {
 		t.Fatal("hosts file entry still overrides the DNS mapping")
 	}
-	pc, err := net.ListenPacket("udp", p.options.ListenDNSAddr)
-	if err != nil {
-		t.Skipf("UDP listener unavailable: %v", err)
-	}
-	defer func() { _ = pc.Close() }()
-	server := &dns.Server{PacketConn: pc, Handler: p.dnsServer}
-	started := make(chan struct{})
-	server.NotifyStartedFunc = func() { close(started) }
-	go func() { _ = server.ActivateAndServe() }()
-	<-started
-	defer func() { _ = server.Shutdown() }()
+	waitLocalDNS(t, p)
 	data, err := p.Dialer.GetDNSData("example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(data.A) != 1 || data.A[0] != "192.0.2.124" {
 		t.Fatalf("mapped A records = %v, want [192.0.2.124]", data.A)
+	}
+}
+
+func TestProxyDNSMappingUsesFreePort(t *testing.T) {
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	original := fastdialer.DefaultOptions
+	fastdialer.DefaultOptions.MaxRetries = 1
+	t.Cleanup(func() { fastdialer.DefaultOptions = original })
+	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("UDP listener unavailable: %v", err)
+	}
+	_ = probe.Close()
+	first, err := NewProxy(&Options{
+		DNSMapping: "one.example:192.0.2.126",
+		Elastic:    &elastic.Options{},
+		Kafka:      &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Stop()
+	defer first.Dialer.Close()
+	second, err := NewProxy(&Options{
+		DNSMapping: "two.example:192.0.2.127",
+		Elastic:    &elastic.Options{},
+		Kafka:      &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Stop()
+	defer second.Dialer.Close()
+	if first.dnsServer.Addr() == second.dnsServer.Addr() {
+		t.Fatalf("both mapping servers use %s", first.dnsServer.Addr())
+	}
+	waitLocalDNS(t, first)
+	waitLocalDNS(t, second)
+	data, err := first.Dialer.GetDNSData("one.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.A) != 1 || data.A[0] != "192.0.2.126" {
+		t.Fatalf("first mapped A records = %v, want [192.0.2.126]", data.A)
+	}
+	data, err = second.Dialer.GetDNSData("two.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.A) != 1 || data.A[0] != "192.0.2.127" {
+		t.Fatalf("second mapped A records = %v, want [192.0.2.127]", data.A)
 	}
 }
 
