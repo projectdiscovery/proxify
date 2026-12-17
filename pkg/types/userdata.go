@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	pdhttpUtils "github.com/projectdiscovery/utils/http"
+	yamlv3 "gopkg.in/yaml.v3"
 )
 
 // UserData is context used to identify a http
@@ -71,7 +72,16 @@ type GRPCMessage struct {
 	Payload string `json:"payload,omitempty"`
 	// Decoded holds the fields of Payload keyed by field number, read without
 	// the schema.
-	Decoded map[string]any `json:"decoded,omitempty"`
+	Decoded DecodedFields `json:"decoded,omitempty"`
+}
+
+// DecodedFields holds the fields decoded from a gRPC message payload.
+type DecodedFields map[string]any
+
+// MarshalYAML encodes the fields with yaml.v3 so decoded strings stay valid
+// and keep their string type.
+func (d DecodedFields) MarshalYAML() ([]byte, error) {
+	return yamlv3.Marshal(map[string]any(d))
 }
 
 // HTTPRequest is a struct for http request

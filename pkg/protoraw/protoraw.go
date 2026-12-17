@@ -14,7 +14,7 @@ import (
 // length-delimited field may hold one.
 const maxDepth = 32
 
-// maxFields bounds the total number of fields decoded from one message.
+// maxFields bounds the number of fields decoded from a message tree.
 const maxFields = 1024
 
 // Decode returns the fields of a protobuf message keyed by field number, or
@@ -23,28 +23,65 @@ const maxFields = 1024
 // Without the schema the wire types are all that is known: varints and fixed
 // values are unsigned numbers, and a length-delimited field is shown as text
 // when it is printable, as a nested message when it parses as one, and as
-// base64 otherwise. Repeated fields become arrays. At most maxFields fields
-// are decoded across the message tree.
+// base64 otherwise. Repeated fields become arrays. At most maxFields distinct
+// fields are decoded across the message tree, and the rest of the message is
+// still checked for well-formedness.
 func Decode(b []byte) (map[string]any, bool) {
-	remaining := maxFields
-	return decode(b, 0, &remaining)
+	d := decoder{remaining: maxFields}
+	fields, rest, ok := d.message(b, 0, 0)
+	if !ok || len(rest) != 0 {
+		return nil, false
+	}
+	return fields, true
 }
 
-func decode(b []byte, depth int, remaining *int) (map[string]any, bool) {
+type decoder struct {
+	remaining int
+	capped    bool
+}
+
+// message decodes fields until b ends, or until the group numbered end closes.
+// It returns the bytes after the closing end group tag.
+func (d *decoder) message(b []byte, depth int, end protowire.Number) (map[string]any, []byte, bool) {
 	if depth >= maxDepth {
-		return nil, false
+		return nil, nil, false
 	}
 	fields := map[string]any{}
 	for len(b) > 0 {
-		if *remaining <= 0 {
-			return fields, true
-		}
 		num, typ, n := protowire.ConsumeTag(b)
 		if n < 0 {
-			return nil, false
+			return nil, nil, false
 		}
 		b = b[n:]
-		*remaining--
+		if typ == protowire.EndGroupType {
+			if end == 0 || num != end {
+				return nil, nil, false
+			}
+			return fields, b, true
+		}
+		skip := d.capped
+		if !skip {
+			key := strconv.Itoa(int(num))
+			if _, exists := fields[key]; !exists {
+				if d.remaining == 0 {
+					d.capped = true
+					skip = true
+				} else {
+					d.remaining--
+					if d.remaining == 0 {
+						d.capped = true
+					}
+				}
+			}
+		}
+		if skip {
+			n = protowire.ConsumeFieldValue(num, typ, b)
+			if n < 0 {
+				return nil, nil, false
+			}
+			b = b[n:]
+			continue
+		}
 		var value any
 		switch typ {
 		case protowire.VarintType:
@@ -63,29 +100,40 @@ func decode(b []byte, depth int, remaining *int) (map[string]any, bool) {
 			var v []byte
 			v, n = protowire.ConsumeBytes(b)
 			if n >= 0 {
-				value = bytesValue(v, depth, remaining)
+				value = d.bytesValue(v, depth)
 			}
 		case protowire.StartGroupType:
-			var v []byte
-			v, n = protowire.ConsumeGroup(num, b)
-			if n >= 0 {
-				if msg, ok := decode(v, depth+1, remaining); ok {
-					value = msg
-				} else {
+			if depth+1 >= maxDepth {
+				var v []byte
+				v, n = protowire.ConsumeGroup(num, b)
+				if n >= 0 {
 					value = base64.StdEncoding.EncodeToString(v)
 				}
+			} else {
+				var msg map[string]any
+				var rest []byte
+				var ok bool
+				msg, rest, ok = d.message(b, depth+1, num)
+				if !ok {
+					return nil, nil, false
+				}
+				value = msg
+				n = len(b) - len(rest)
 			}
 		default:
 			// An end group without a matching start group is malformed.
-			return nil, false
+			return nil, nil, false
 		}
 		if n < 0 {
-			return nil, false
+			return nil, nil, false
 		}
 		b = b[n:]
 		add(fields, num, value)
 	}
-	return fields, true
+	if end != 0 {
+		return nil, nil, false
+	}
+	return fields, b, true
 }
 
 func add(fields map[string]any, num protowire.Number, value any) {
@@ -100,26 +148,61 @@ func add(fields map[string]any, num protowire.Number, value any) {
 	}
 }
 
-func bytesValue(b []byte, depth int, remaining *int) any {
-	if len(b) > 0 && *remaining > 0 && startsControl(b) {
-		if msg, ok := decode(b, depth+1, remaining); ok {
+func (d *decoder) bytesValue(b []byte, depth int) any {
+	tried := false
+	if len(b) > 0 && d.remaining > 0 && !d.capped && looksLikeMessage(b) {
+		tried = true
+		saved := *d
+		if msg, rest, ok := d.message(b, depth+1, 0); ok && len(rest) == 0 {
 			return msg
 		}
+		*d = saved
 	}
 	if isText(b) {
 		return string(b)
 	}
-	if len(b) > 0 && *remaining > 0 && !startsControl(b) {
-		if msg, ok := decode(b, depth+1, remaining); ok {
+	if len(b) > 0 && d.remaining > 0 && !d.capped && !tried {
+		saved := *d
+		if msg, rest, ok := d.message(b, depth+1, 0); ok && len(rest) == 0 {
 			return msg
 		}
+		*d = saved
 	}
 	return base64.StdEncoding.EncodeToString(b)
 }
 
-func startsControl(b []byte) bool {
+// looksLikeMessage reports whether b probably starts a nested message rather
+// than plain text, so the nested message is tried before the text check.
+func looksLikeMessage(b []byte) bool {
+	if len(b) < 2 {
+		return false
+	}
 	r, _ := utf8.DecodeRune(b)
-	return unicode.IsControl(r)
+	if unicode.IsControl(r) {
+		return true
+	}
+	if unicode.IsSpace(r) {
+		return false
+	}
+	num, typ, n := protowire.ConsumeTag(b)
+	if n != 1 || num == 0 {
+		return false
+	}
+	switch typ {
+	case protowire.VarintType:
+		if len(b) == 2 && isWordByte(b[0]) {
+			return false
+		}
+		return true
+	case protowire.Fixed32Type, protowire.Fixed64Type, protowire.BytesType, protowire.StartGroupType:
+		return true
+	default:
+		return false
+	}
+}
+
+func isWordByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }
 
 func isText(b []byte) bool {

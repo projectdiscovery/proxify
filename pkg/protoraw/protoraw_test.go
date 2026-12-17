@@ -2,6 +2,7 @@ package protoraw
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -150,18 +151,167 @@ func TestDecodeCapsFields(t *testing.T) {
 		}
 	}
 	walk(fields)
-	if count == 0 {
-		t.Fatal("decoded no fields")
-	}
-	if count > maxFields {
-		t.Fatalf("decoded %d fields, want at most %d", count, maxFields)
+	if count != maxFields {
+		t.Fatalf("decoded %d fields, want %d", count, maxFields)
 	}
 }
 
 func TestDecodeNestedMessageWithLeadingString(t *testing.T) {
+	for _, value := range []string{
+		"0123456789",
+		"01234567890123456789012345678901",
+		"550e8400-e29b-41d4-a716-446655440000",
+	} {
+		var inner []byte
+		inner = tag(inner, 1, protowire.BytesType)
+		inner = protowire.AppendString(inner, value)
+		var msg []byte
+		msg = tag(msg, 1, protowire.BytesType)
+		msg = protowire.AppendBytes(msg, inner)
+
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatalf("well-formed message with a %d byte string was rejected", len(value))
+		}
+		got, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `{"1":{"1":"` + value + `"}}`
+		if string(got) != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	}
+}
+
+func TestDecodeStopsAtFieldCap(t *testing.T) {
+	var msg []byte
+	for i := 1; i < maxFields; i++ {
+		msg = tag(msg, protowire.Number(i), protowire.VarintType)
+		msg = protowire.AppendVarint(msg, 1)
+	}
+	fields, ok := Decode(msg)
+	if !ok {
+		t.Fatal("message below the cap was rejected")
+	}
+	if len(fields) != maxFields-1 {
+		t.Fatalf("message below the cap decoded %d fields, want %d", len(fields), maxFields-1)
+	}
+
+	msg = tag(msg, maxFields, protowire.VarintType)
+	msg = protowire.AppendVarint(msg, 1)
+	fields, ok = Decode(msg)
+	if !ok {
+		t.Fatal("well-formed capped message was rejected")
+	}
+	if len(fields) != maxFields {
+		t.Fatalf("capped message decoded %d fields, want %d", len(fields), maxFields)
+	}
+
+	msg = tag(msg, maxFields+1, protowire.VarintType)
+	msg = protowire.AppendVarint(msg, 9)
+	fields, ok = Decode(msg)
+	if !ok {
+		t.Fatal("well-formed message past the cap was rejected")
+	}
+	if len(fields) != maxFields {
+		t.Fatalf("decoded %d fields past the cap, want %d", len(fields), maxFields)
+	}
+	if _, ok := fields[strconv.Itoa(maxFields+1)]; ok {
+		t.Fatal("decoded a field past the cap")
+	}
+
+	msg = append(msg, 0x80)
+	if fields, ok := Decode(msg); ok {
+		t.Fatalf("accepted malformed tail after the cap: %v", fields)
+	}
+}
+
+func TestDecodeKeepsRepeatedFields(t *testing.T) {
+	t.Run("scalars", func(t *testing.T) {
+		var msg []byte
+		for range 1100 {
+			msg = tag(msg, 1, protowire.VarintType)
+			msg = protowire.AppendVarint(msg, 1)
+		}
+		msg = tag(msg, 2, protowire.VarintType)
+		msg = protowire.AppendVarint(msg, 9)
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatal("well-formed message was rejected")
+		}
+		vals, _ := fields["1"].([]any)
+		if len(vals) != 1100 {
+			t.Fatalf("decoded %d field 1 values, want 1100", len(vals))
+		}
+		if fields["2"] != uint64(9) {
+			t.Fatalf("field 2 = %v, want 9", fields["2"])
+		}
+	})
+
+	t.Run("failed nested attempts", func(t *testing.T) {
+		var msg []byte
+		for range 600 {
+			msg = tag(msg, 1, protowire.BytesType)
+			msg = protowire.AppendString(msg, "\nhello")
+		}
+		msg = tag(msg, 2, protowire.VarintType)
+		msg = protowire.AppendVarint(msg, 9)
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatal("well-formed message was rejected")
+		}
+		vals, _ := fields["1"].([]any)
+		if len(vals) != 600 {
+			t.Fatalf("decoded %d field 1 values, want 600", len(vals))
+		}
+		for i, v := range vals {
+			if v != "\nhello" {
+				t.Fatalf("field 1 value %d = %q, want text", i, v)
+			}
+		}
+		if fields["2"] != uint64(9) {
+			t.Fatalf("field 2 = %v, want 9", fields["2"])
+		}
+	})
+
+	t.Run("submessages", func(t *testing.T) {
+		var inner []byte
+		inner = tag(inner, 1, protowire.VarintType)
+		inner = protowire.AppendVarint(inner, 7)
+		inner = tag(inner, 2, protowire.VarintType)
+		inner = protowire.AppendVarint(inner, 2)
+		var msg []byte
+		for range 342 {
+			msg = tag(msg, 1, protowire.BytesType)
+			msg = protowire.AppendBytes(msg, inner)
+		}
+		msg = tag(msg, 2, protowire.VarintType)
+		msg = protowire.AppendVarint(msg, 9)
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatal("well-formed message was rejected")
+		}
+		vals, _ := fields["1"].([]any)
+		if len(vals) != 342 {
+			t.Fatalf("decoded %d submessages, want 342", len(vals))
+		}
+		for i, v := range vals {
+			inner, ok := v.(map[string]any)
+			if !ok || inner["1"] != uint64(7) || inner["2"] != uint64(2) {
+				t.Fatalf("submessage %d = %#v, want fields 1 and 2", i, v)
+			}
+		}
+		if fields["2"] != uint64(9) {
+			t.Fatalf("field 2 = %v, want 9", fields["2"])
+		}
+	})
+}
+
+func TestDecodeNestedMessageWithPrintableTag(t *testing.T) {
 	var inner []byte
-	inner = tag(inner, 1, protowire.BytesType)
-	inner = protowire.AppendString(inner, "550e8400-e29b-41d4-a716-446655440000")
+	inner = tag(inner, 4, protowire.BytesType)
+	inner = protowire.AppendString(inner, "550e8400-e29b-41d4-a716-44665544")
 	var msg []byte
 	msg = tag(msg, 1, protowire.BytesType)
 	msg = protowire.AppendBytes(msg, inner)
@@ -174,9 +324,42 @@ func TestDecodeNestedMessageWithLeadingString(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"1":{"1":"550e8400-e29b-41d4-a716-446655440000"}}`
+	want := `{"1":{"4":"550e8400-e29b-41d4-a716-44665544"}}`
 	if string(got) != want {
 		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestDecodeGroupRespectsCap(t *testing.T) {
+	var msg []byte
+	msg = append(msg, 0x0b)
+	for i := 1; i <= maxFields*2; i++ {
+		msg = tag(msg, protowire.Number(i), protowire.VarintType)
+		msg = protowire.AppendVarint(msg, 1)
+	}
+	msg = append(msg, 0x0c)
+	fields, ok := Decode(msg)
+	if !ok {
+		t.Fatal("well-formed group was rejected")
+	}
+	count := 0
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for _, child := range v {
+				count++
+				walk(child)
+			}
+		case []any:
+			for _, child := range v {
+				walk(child)
+			}
+		}
+	}
+	walk(fields)
+	if count != maxFields {
+		t.Fatalf("decoded %d fields, want %d", count, maxFields)
 	}
 }
 

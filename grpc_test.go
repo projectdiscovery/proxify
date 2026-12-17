@@ -19,9 +19,11 @@ import (
 
 	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/proxify/pkg/grpcstream"
+	"github.com/projectdiscovery/proxify/pkg/logger"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
+	yamlv3 "gopkg.in/yaml.v3"
 )
 
 func grpcFrame(payload string) []byte {
@@ -148,6 +150,47 @@ func TestDecodeGRPC(t *testing.T) {
 	}
 	if got := decodeGRPC(grpcstream.Message{Payload: []byte("not protobuf")}); got != nil {
 		t.Fatalf("decoded %v from text", got)
+	}
+}
+
+func TestDecodeGRPCYAMLRecord(t *testing.T) {
+	var payload []byte
+	for i, value := range []string{"- item", "a'b: c", "null"} {
+		payload = append(payload, byte((i+1)<<3|2), byte(len(value)))
+		payload = append(payload, value...)
+	}
+	decoded := decodeGRPC(grpcstream.Message{Payload: payload})
+	out := filepath.Join(t.TempDir(), "log.yaml")
+	l := logger.NewLogger(&logger.OptionsLogger{
+		Verbosity:    types.VerbositySilent,
+		OutputFolder: t.TempDir(),
+		OutputFile:   out,
+		OutputFormat: "yaml",
+		Elastic:      &elastic.Options{},
+		Kafka:        &kafka.Options{},
+	})
+	l.LogGRPCMessage("https://example.com/test.Echo/Say", types.UserData{}, types.GRPCMessage{
+		Direction: "client",
+		Length:    int64(len(payload)),
+		Payload:   base64.StdEncoding.EncodeToString(payload),
+		Decoded:   decoded,
+	})
+	l.Close()
+
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := yamlv3.Unmarshal(data, &record); err != nil {
+		t.Fatalf("invalid yaml: %v\n%s", err, data)
+	}
+	grpc, _ := record["grpc"].(map[string]any)
+	fields, _ := grpc["decoded"].(map[string]any)
+	for key, want := range map[string]string{"1": "- item", "2": "a'b: c", "3": "null"} {
+		if got, ok := fields[key].(string); !ok || got != want {
+			t.Fatalf("decoded field %s = %#v, want string %q\n%s", key, fields[key], want, data)
+		}
 	}
 }
 
