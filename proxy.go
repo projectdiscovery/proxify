@@ -40,6 +40,10 @@ import (
 type OnRequestFunc func(req *http.Request, ctx *martian.Context) error
 type OnResponseFunc func(resp *http.Response, ctx *martian.Context) error
 
+// defaultMappingDNSAddr is the loopback listener used when a DNS mapping is
+// configured without -dns-addr. Port 0 picks a free port.
+const defaultMappingDNSAddr = "127.0.0.1:0"
+
 type Options struct {
 	DumpRequest                 bool
 	DumpResponse                bool
@@ -127,13 +131,23 @@ func NewProxy(options *Options) (*Proxy, error) {
 	})
 
 	var tDNS *localdns.Server
+	started := false
+	defer func() {
+		if tDNS != nil && !started {
+			tDNS.Close()
+		}
+	}()
 
 	fastdialerOptions := fastdialer.DefaultOptions
 	fastdialerOptions.EnableFallback = true
 	fastdialerOptions.Deny = options.Deny
 	fastdialerOptions.Allow = options.Allow
-	if options.ListenDNSAddr != "" {
-		host, port, err := net.SplitHostPort(options.ListenDNSAddr)
+	listenDNSAddr := options.ListenDNSAddr
+	if listenDNSAddr == "" && options.DNSMapping != "" {
+		listenDNSAddr = defaultMappingDNSAddr
+	}
+	if listenDNSAddr != "" {
+		host, _, err := net.SplitHostPort(listenDNSAddr)
 		if err != nil {
 			return nil, err
 		}
@@ -143,10 +157,18 @@ func NewProxy(options *Options) (*Proxy, error) {
 		case "::":
 			host = "::1"
 		}
-		tDNS, err = localdns.New(options.ListenDNSAddr, options.DNSFallbackResolver, options.DNSMapping)
+		tDNS, err = localdns.New(listenDNSAddr, options.DNSFallbackResolver, options.DNSMapping)
 		if err != nil {
 			return nil, err
 		}
+		_, port, err := net.SplitHostPort(tDNS.Addr())
+		if err != nil {
+			return nil, err
+		}
+		// System resolvers and the hosts file come first otherwise, and either
+		// one that answers the name would bypass -dns-mapping.
+		fastdialerOptions.ResolversFile = false
+		fastdialerOptions.HostsFile = false
 		fastdialerOptions.BaseResolvers = []string{net.JoinHostPort(host, port)}
 	}
 
@@ -223,6 +245,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 
 	proxy.socks5Proxy = socks5Proxy
 
+	started = true
 	return proxy, nil
 }
 
@@ -542,6 +565,9 @@ func (p *Proxy) skipMITM(req *http.Request) bool {
 }
 
 func (p *Proxy) Stop() {
+	if p.dnsServer != nil {
+		p.dnsServer.Close()
+	}
 	p.logger.Close()
 }
 
