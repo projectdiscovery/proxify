@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/martian/v3"
+	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/file"
 	"github.com/projectdiscovery/proxify/pkg/logger/har"
+	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
 )
 
@@ -485,5 +487,18 @@ func TestStoreWriterKeepsFilesInLogFolder(t *testing.T) {
 	}
 	if got, want := safeFileName("[::1]:8080"), "_::1_:8080"; got != want {
 		t.Fatalf("safeFileName = %q, want %q", got, want)
+	}
+}
+
+func TestLogAfterCloseIsDropped(t *testing.T) {
+	l := NewLogger(&OptionsLogger{OutputFolder: t.TempDir(), Elastic: &elastic.Options{}, Kafka: &kafka.Options{}})
+	l.Close()
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	if err := l.LogRequest(req, types.UserData{}); err != nil {
+		t.Fatal(err)
+	}
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}
+	if err := l.LogResponse(resp, types.UserData{}); err != nil {
+		t.Fatal(err)
 	}
 }

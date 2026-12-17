@@ -161,11 +161,11 @@ func (l *Logger) LogRequest(req *http.Request, userdata types.UserData) error {
 	*req = *req.WithContext(context.WithValue(req.Context(), requestBodyKey{}, body))
 	loggedReq := req.Clone(req.Context())
 	loggedReq.Body = http.NoBody
-	l.asyncqueue <- logTransaction{
+	l.enqueue(logTransaction{
 		HTTPTransaction: types.HTTPTransaction{Userdata: userdata, Request: loggedReq},
 		requestBody:     body,
 		martianID:       requestMartianID(req),
-	}
+	})
 
 	return nil
 }
@@ -190,18 +190,23 @@ func truncate(payload string) string {
 }
 
 // logMessage writes a record for one message of a stream that outlives its
-// request, so it may arrive after Close.
+// request.
 func (l *Logger) logMessage(userdata types.UserData, record *types.HTTPRequestResponseLog) {
 	if userdata.Match != nil && !*userdata.Match {
 		return
 	}
+	record.Timestamp = time.Now().Format(time.RFC3339)
+	l.enqueue(logTransaction{message: record})
+}
+
+// enqueue drops transactions that arrive after Close: the proxy keeps serving
+// in-flight connections, and the queue is closed by then.
+func (l *Logger) enqueue(t logTransaction) {
 	l.closeMu.RLock()
 	defer l.closeMu.RUnlock()
-	if l.closed {
-		return
+	if !l.closed {
+		l.asyncqueue <- t
 	}
-	record.Timestamp = time.Now().Format(time.RFC3339)
-	l.asyncqueue <- logTransaction{message: record}
 }
 
 // LogResponse and user data
@@ -238,12 +243,12 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		}
 	}
 
-	l.asyncqueue <- logTransaction{
+	l.enqueue(logTransaction{
 		HTTPTransaction: types.HTTPTransaction{Userdata: userdata, Response: loggedResp, Request: loggedResp.Request},
 		requestBody:     requestBody,
 		responseBody:    responseBody,
 		martianID:       martianID,
-	}
+	})
 
 	return nil
 }
