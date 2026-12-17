@@ -251,7 +251,8 @@ func TestDecodeKeepsRepeatedFields(t *testing.T) {
 
 	t.Run("failed nested attempts", func(t *testing.T) {
 		var msg []byte
-		for range 600 {
+		probes := maxFields + 100
+		for range probes {
 			msg = tag(msg, 1, protowire.BytesType)
 			msg = protowire.AppendString(msg, "\nhello")
 		}
@@ -262,8 +263,8 @@ func TestDecodeKeepsRepeatedFields(t *testing.T) {
 			t.Fatal("well-formed message was rejected")
 		}
 		vals, _ := fields["1"].([]any)
-		if len(vals) != 600 {
-			t.Fatalf("decoded %d field 1 values, want 600", len(vals))
+		if len(vals) != probes {
+			t.Fatalf("decoded %d field 1 values, want %d", len(vals), probes)
 		}
 		for i, v := range vals {
 			if v != "\nhello" {
@@ -306,6 +307,36 @@ func TestDecodeKeepsRepeatedFields(t *testing.T) {
 			t.Fatalf("field 2 = %v, want 9", fields["2"])
 		}
 	})
+
+	t.Run("repeated scalars cap", func(t *testing.T) {
+		var msg []byte
+		for range maxValues * 2 {
+			msg = append(msg, 0x08, 0x01)
+		}
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatal("well-formed message was rejected")
+		}
+		vals, _ := fields["1"].([]any)
+		if len(vals) != maxValues {
+			t.Fatalf("decoded %d field 1 values, want %d", len(vals), maxValues)
+		}
+	})
+
+	t.Run("empty groups cap", func(t *testing.T) {
+		var msg []byte
+		for range maxValues * 2 {
+			msg = append(msg, 0x0b, 0x0c)
+		}
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatal("well-formed message was rejected")
+		}
+		vals, _ := fields["1"].([]any)
+		if len(vals) != maxValues {
+			t.Fatalf("decoded %d empty groups, want %d", len(vals), maxValues)
+		}
+	})
 }
 
 func TestDecodeNestedMessageWithPrintableTag(t *testing.T) {
@@ -327,6 +358,53 @@ func TestDecodeNestedMessageWithPrintableTag(t *testing.T) {
 	want := `{"1":{"4":"550e8400-e29b-41d4-a716-44665544"}}`
 	if string(got) != want {
 		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestDecodeNestedMessageWithHighFieldTag(t *testing.T) {
+	var inner []byte
+	inner = tag(inner, 16, protowire.VarintType)
+	inner = protowire.AppendVarint(inner, 7)
+	var msg []byte
+	msg = tag(msg, 1, protowire.BytesType)
+	msg = protowire.AppendBytes(msg, inner)
+
+	fields, ok := Decode(msg)
+	if !ok {
+		t.Fatal("well-formed message was rejected")
+	}
+	got, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"1":{"16":7}}`
+	if string(got) != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestDecodeBoundsGroupNesting(t *testing.T) {
+	msg := []byte{0x08, 0x01}
+	for range maxDepth + 8 {
+		outer := []byte{0x0b}
+		outer = append(outer, msg...)
+		outer = append(outer, 0x0c)
+		msg = outer
+	}
+	fields, ok := Decode(msg)
+	if !ok {
+		t.Fatal("deeply nested group was rejected instead of cut off")
+	}
+	var v any = fields
+	for depth := 0; depth < maxDepth; depth++ {
+		m, ok := v.(map[string]any)
+		if !ok {
+			t.Fatalf("level %d = %T, want a map", depth, v)
+		}
+		v = m["1"]
+	}
+	if _, ok := v.(string); !ok {
+		t.Fatalf("level %d = %T, want base64", maxDepth, v)
 	}
 }
 
@@ -371,7 +449,7 @@ func TestIsTextDoesNotCopy(t *testing.T) {
 }
 
 func TestDecodeKeepsShortTextAsText(t *testing.T) {
-	for _, value := range []string{"en-US", "8080", "haha", "abcdefghi"} {
+	for _, value := range []string{"en-US", "8080", "haha", "abcdefghi", "34", "ST", "CD", "cd", "st", "shot", "spot"} {
 		var msg []byte
 		msg = tag(msg, 1, protowire.BytesType)
 		msg = protowire.AppendString(msg, value)

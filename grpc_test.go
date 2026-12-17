@@ -155,7 +155,7 @@ func TestDecodeGRPC(t *testing.T) {
 
 func TestDecodeGRPCYAMLRecord(t *testing.T) {
 	var payload []byte
-	for i, value := range []string{"- item", "a'b: c", "null"} {
+	for i, value := range []string{"- item", "a'b: c", "null", "line1\nline2"} {
 		payload = append(payload, byte((i+1)<<3|2), byte(len(value)))
 		payload = append(payload, value...)
 	}
@@ -187,10 +187,42 @@ func TestDecodeGRPCYAMLRecord(t *testing.T) {
 	}
 	grpc, _ := record["grpc"].(map[string]any)
 	fields, _ := grpc["decoded"].(map[string]any)
-	for key, want := range map[string]string{"1": "- item", "2": "a'b: c", "3": "null"} {
+	for key, want := range map[string]string{"1": "- item", "2": "a'b: c", "3": "null", "4": "line1\nline2"} {
 		if got, ok := fields[key].(string); !ok || got != want {
 			t.Fatalf("decoded field %s = %#v, want string %q\n%s", key, fields[key], want, data)
 		}
+	}
+}
+
+func TestTapGRPCLogsDecodedFields(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "log.jsonl")
+	l := logger.NewLogger(&logger.OptionsLogger{
+		Verbosity:    types.VerbositySilent,
+		OutputFolder: t.TempDir(),
+		OutputFile:   out,
+		OutputFormat: "jsonl",
+		Elastic:      &elastic.Options{},
+		Kafka:        &kafka.Options{},
+	})
+	p := &Proxy{logger: l}
+	body := io.NopCloser(bytes.NewReader(grpcFrame("\x0a\x02hi")))
+	header := http.Header{"Content-Type": []string{"application/grpc"}}
+	tap := p.tapGRPC(body, header, "https://example.com/test.Echo/Say", "client", types.UserData{})
+	if _, err := io.ReadAll(tap); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record types.HTTPRequestResponseLog
+	if err := json.Unmarshal(bytes.TrimSpace(data), &record); err != nil {
+		t.Fatalf("%v: %s", err, data)
+	}
+	if record.GRPC == nil || record.GRPC.Decoded["1"] != "hi" {
+		t.Fatalf("record %#v does not carry decoded field 1 = hi", record.GRPC)
 	}
 }
 

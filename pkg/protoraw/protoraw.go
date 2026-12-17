@@ -14,8 +14,12 @@ import (
 // length-delimited field may hold one.
 const maxDepth = 32
 
-// maxFields bounds the number of fields decoded from a message tree.
+// maxFields bounds the number of distinct fields decoded from a message tree.
 const maxFields = 1024
+
+// maxValues bounds the total number of decoded values across a message tree,
+// including repeated entries.
+const maxValues = maxFields * 4
 
 // Decode returns the fields of a protobuf message keyed by field number, or
 // false when b is not a well-formed message.
@@ -24,10 +28,10 @@ const maxFields = 1024
 // values are unsigned numbers, and a length-delimited field is shown as text
 // when it is printable, as a nested message when it parses as one, and as
 // base64 otherwise. Repeated fields become arrays. At most maxFields distinct
-// fields are decoded across the message tree, and the rest of the message is
-// still checked for well-formedness.
+// fields and maxValues values are decoded across the message tree, and the
+// rest of the message is still checked for well-formedness.
 func Decode(b []byte) (map[string]any, bool) {
-	d := decoder{remaining: maxFields}
+	d := decoder{remaining: maxFields, values: maxValues}
 	fields, rest, ok := d.message(b, 0, 0)
 	if !ok || len(rest) != 0 {
 		return nil, false
@@ -37,6 +41,7 @@ func Decode(b []byte) (map[string]any, bool) {
 
 type decoder struct {
 	remaining int
+	values    int
 	capped    bool
 }
 
@@ -63,15 +68,11 @@ func (d *decoder) message(b []byte, depth int, end protowire.Number) (map[string
 		if !skip {
 			key := strconv.Itoa(int(num))
 			if _, exists := fields[key]; !exists {
-				if d.remaining == 0 {
-					d.capped = true
-					skip = true
-				} else {
-					d.remaining--
-					if d.remaining == 0 {
-						d.capped = true
-					}
-				}
+				d.remaining--
+			}
+			d.values--
+			if d.remaining == 0 || d.values == 0 {
+				d.capped = true
 			}
 		}
 		if skip {
@@ -189,9 +190,9 @@ func looksLikeMessage(b []byte) bool {
 		return false
 	}
 	// Printable text often parses as varint or fixed fields ("en-US" is field
-	// 12 as fixed32), so only a length-delimited or group first field, whose
-	// length or end tag must line up, is taken as a sign of a message.
-	return typ == protowire.BytesType || typ == protowire.StartGroupType
+	// 12 as fixed32) or groups ("34" is a short group pair), so only a
+	// length-delimited first field is taken as a sign of a message.
+	return typ == protowire.BytesType
 }
 
 func isText(b []byte) bool {

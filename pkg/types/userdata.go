@@ -81,7 +81,21 @@ type DecodedFields map[string]any
 // MarshalYAML encodes the fields with yaml.v3 so decoded strings stay valid
 // and keep their string type.
 func (d DecodedFields) MarshalYAML() ([]byte, error) {
-	return yamlv3.Marshal(map[string]any(d))
+	var node yamlv3.Node
+	if err := node.Encode(map[string]any(d)); err != nil {
+		return nil, err
+	}
+	quoteYAMLStrings(&node)
+	return yamlv3.Marshal(&node)
+}
+
+func quoteYAMLStrings(node *yamlv3.Node) {
+	if node.Kind == yamlv3.ScalarNode && node.Tag == "!!str" {
+		node.Style = yamlv3.DoubleQuotedStyle
+	}
+	for _, child := range node.Content {
+		quoteYAMLStrings(child)
+	}
 }
 
 // HTTPRequest is a struct for http request
