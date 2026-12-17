@@ -17,9 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/projectdiscovery/proxify/pkg/grpcstream"
-
 	"github.com/projectdiscovery/proxify/pkg/certs"
+	"github.com/projectdiscovery/proxify/pkg/grpcstream"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"

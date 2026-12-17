@@ -78,8 +78,17 @@ func TestDecodeBoundsNesting(t *testing.T) {
 		outer = tag(outer, 1, protowire.BytesType)
 		msg = protowire.AppendBytes(outer, msg)
 	}
-	if _, ok := Decode(msg); !ok {
+	fields, ok := Decode(msg)
+	if !ok {
 		t.Fatal("deeply nested message was rejected instead of cut off")
+	}
+	var v any = fields
+	for range maxDepth {
+		m, _ := v.(map[string]any)
+		v = m["1"]
+	}
+	if _, ok := v.(string); !ok {
+		t.Fatalf("level %d was decoded, want base64: %v", maxDepth, v)
 	}
 }
 
