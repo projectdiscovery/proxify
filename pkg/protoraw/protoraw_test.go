@@ -3,6 +3,7 @@ package protoraw
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -313,6 +314,8 @@ func TestDecodeKeepsRepeatedFields(t *testing.T) {
 		for range maxValues * 2 {
 			msg = append(msg, 0x08, 0x01)
 		}
+		msg = tag(msg, 2, protowire.VarintType)
+		msg = protowire.AppendVarint(msg, 9)
 		fields, ok := Decode(msg)
 		if !ok {
 			t.Fatal("well-formed message was rejected")
@@ -321,6 +324,9 @@ func TestDecodeKeepsRepeatedFields(t *testing.T) {
 		if len(vals) != maxValues {
 			t.Fatalf("decoded %d field 1 values, want %d", len(vals), maxValues)
 		}
+		if _, ok := fields["2"]; ok {
+			t.Fatalf("decoded field past the value cap: %v", fields["2"])
+		}
 	})
 
 	t.Run("empty groups cap", func(t *testing.T) {
@@ -328,6 +334,8 @@ func TestDecodeKeepsRepeatedFields(t *testing.T) {
 		for range maxValues * 2 {
 			msg = append(msg, 0x0b, 0x0c)
 		}
+		msg = tag(msg, 2, protowire.VarintType)
+		msg = protowire.AppendVarint(msg, 9)
 		fields, ok := Decode(msg)
 		if !ok {
 			t.Fatal("well-formed message was rejected")
@@ -336,7 +344,154 @@ func TestDecodeKeepsRepeatedFields(t *testing.T) {
 		if len(vals) != maxValues {
 			t.Fatalf("decoded %d empty groups, want %d", len(vals), maxValues)
 		}
+		if _, ok := fields["2"]; ok {
+			t.Fatalf("decoded field past the value cap: %v", fields["2"])
+		}
 	})
+
+	t.Run("malformed tail after cap", func(t *testing.T) {
+		var msg []byte
+		for range maxValues {
+			msg = append(msg, 0x08, 0x01)
+		}
+		msg = append(msg, 0x10, 0x80)
+		if fields, ok := Decode(msg); ok {
+			t.Fatalf("accepted malformed tail after the cap: %v", fields)
+		}
+	})
+
+	t.Run("nested values cap", func(t *testing.T) {
+		var inner []byte
+		for range 5 {
+			inner = tag(inner, 1, protowire.VarintType)
+			inner = protowire.AppendVarint(inner, 1)
+		}
+		var msg []byte
+		for range 700 {
+			msg = tag(msg, 1, protowire.BytesType)
+			msg = protowire.AppendBytes(msg, inner)
+		}
+		msg = tag(msg, 2, protowire.VarintType)
+		msg = protowire.AppendVarint(msg, 9)
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatal("well-formed message was rejected")
+		}
+		count := 0
+		var walk func(any)
+		walk = func(v any) {
+			switch v := v.(type) {
+			case map[string]any:
+				for _, child := range v {
+					switch child := child.(type) {
+					case []any:
+						for _, item := range child {
+							count++
+							walk(item)
+						}
+					default:
+						count++
+						walk(child)
+					}
+				}
+			}
+		}
+		walk(fields)
+		if count != maxValues {
+			t.Fatalf("decoded %d values, want %d", count, maxValues)
+		}
+		if _, ok := fields["2"]; ok {
+			t.Fatalf("decoded field past the value cap: %v", fields["2"])
+		}
+	})
+}
+
+func TestDecodeLastValueKeepsNestedDecoding(t *testing.T) {
+	var inner []byte
+	inner = tag(inner, 1, protowire.VarintType)
+	inner = protowire.AppendVarint(inner, 7)
+
+	t.Run("submessage", func(t *testing.T) {
+		var msg []byte
+		for range maxValues - 1 {
+			msg = append(msg, 0x08, 0x01)
+		}
+		msg = tag(msg, 2, protowire.BytesType)
+		msg = protowire.AppendBytes(msg, inner)
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatal("well-formed message was rejected")
+		}
+		got, ok := fields["2"].(map[string]any)
+		if !ok || got["1"] != uint64(7) {
+			t.Fatalf("last submessage = %#v, want map with field 1 = 7", fields["2"])
+		}
+	})
+
+	t.Run("group", func(t *testing.T) {
+		var msg []byte
+		for range maxValues - 1 {
+			msg = append(msg, 0x08, 0x01)
+		}
+		msg = tag(msg, 2, protowire.StartGroupType)
+		msg = append(msg, inner...)
+		msg = tag(msg, 2, protowire.EndGroupType)
+		fields, ok := Decode(msg)
+		if !ok {
+			t.Fatal("well-formed message was rejected")
+		}
+		got, ok := fields["2"].(map[string]any)
+		if !ok || got["1"] != uint64(7) {
+			t.Fatalf("last group = %#v, want map with field 1 = 7", fields["2"])
+		}
+	})
+}
+
+func TestDecodeNestedGroupMessage(t *testing.T) {
+	inner := tag(nil, 5, protowire.StartGroupType)
+	inner = tag(inner, 1, protowire.BytesType)
+	inner = protowire.AppendString(inner, strings.Repeat("a", 32))
+	inner = tag(inner, 5, protowire.EndGroupType)
+	var msg []byte
+	msg = tag(msg, 1, protowire.BytesType)
+	msg = protowire.AppendBytes(msg, inner)
+
+	fields, ok := Decode(msg)
+	if !ok {
+		t.Fatal("well-formed message was rejected")
+	}
+	got, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"1":{"5":{"1":"` + strings.Repeat("a", 32) + `"}}}`
+	if string(got) != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestDecodeNestedGroupWithPrintableTag(t *testing.T) {
+	const uuid = "550e8400-e29b-41d4-a716-446655440000"
+	inner := tag(nil, 4, protowire.StartGroupType)
+	inner = tag(inner, 4, protowire.BytesType)
+	inner = protowire.AppendString(inner, uuid)
+	inner = tag(inner, 4, protowire.EndGroupType)
+	var msg []byte
+	msg = tag(msg, 1, protowire.BytesType)
+	msg = protowire.AppendBytes(msg, inner)
+
+	fields, ok := Decode(msg)
+	if !ok {
+		t.Fatal("well-formed message was rejected")
+	}
+	got, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"1":{"4":{"4":"` + uuid + `"}}}`
+	if string(got) != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
 }
 
 func TestDecodeNestedMessageWithPrintableTag(t *testing.T) {

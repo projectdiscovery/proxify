@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -154,8 +155,9 @@ func TestDecodeGRPC(t *testing.T) {
 }
 
 func TestDecodeGRPCYAMLRecord(t *testing.T) {
+	values := []string{"- item", "a'b: c", "null", "line1\nline2", "<<", "a\u2028b", "a\u2029b", "a\nb\tc", "\nlead", "trail\n"}
 	var payload []byte
-	for i, value := range []string{"- item", "a'b: c", "null", "line1\nline2"} {
+	for i, value := range values {
 		payload = append(payload, byte((i+1)<<3|2), byte(len(value)))
 		payload = append(payload, value...)
 	}
@@ -187,7 +189,8 @@ func TestDecodeGRPCYAMLRecord(t *testing.T) {
 	}
 	grpc, _ := record["grpc"].(map[string]any)
 	fields, _ := grpc["decoded"].(map[string]any)
-	for key, want := range map[string]string{"1": "- item", "2": "a'b: c", "3": "null", "4": "line1\nline2"} {
+	for i, want := range values {
+		key := strconv.Itoa(i + 1)
 		if got, ok := fields[key].(string); !ok || got != want {
 			t.Fatalf("decoded field %s = %#v, want string %q\n%s", key, fields[key], want, data)
 		}

@@ -71,9 +71,6 @@ func (d *decoder) message(b []byte, depth int, end protowire.Number) (map[string
 				d.remaining--
 			}
 			d.values--
-			if d.remaining == 0 || d.values == 0 {
-				d.capped = true
-			}
 		}
 		if skip {
 			n = protowire.ConsumeFieldValue(num, typ, b)
@@ -129,6 +126,9 @@ func (d *decoder) message(b []byte, depth int, end protowire.Number) (map[string
 			return nil, nil, false
 		}
 		b = b[n:]
+		if d.remaining <= 0 || d.values <= 0 {
+			d.capped = true
+		}
 		add(fields, num, value)
 	}
 	if end != 0 {
@@ -151,7 +151,7 @@ func add(fields map[string]any, num protowire.Number, value any) {
 
 func (d *decoder) bytesValue(b []byte, depth int) any {
 	tried := false
-	if len(b) > 0 && d.remaining > 0 && !d.capped && looksLikeMessage(b) {
+	if len(b) > 0 && d.remaining >= 0 && !d.capped && looksLikeMessage(b) {
 		tried = true
 		saved := *d
 		if msg, rest, ok := d.message(b, depth+1, 0); ok && len(rest) == 0 {
@@ -162,7 +162,7 @@ func (d *decoder) bytesValue(b []byte, depth int) any {
 	if isText(b) {
 		return string(b)
 	}
-	if len(b) > 0 && d.remaining > 0 && !d.capped && !tried {
+	if len(b) > 0 && d.remaining >= 0 && !d.capped && !tried {
 		saved := *d
 		if msg, rest, ok := d.message(b, depth+1, 0); ok && len(rest) == 0 {
 			return msg
@@ -190,9 +190,22 @@ func looksLikeMessage(b []byte) bool {
 		return false
 	}
 	// Printable text often parses as varint or fixed fields ("en-US" is field
-	// 12 as fixed32) or groups ("34" is a short group pair), so only a
-	// length-delimited first field is taken as a sign of a message.
-	return typ == protowire.BytesType
+	// 12 as fixed32) or groups ("34" is a short group pair, "shot" is a group
+	// holding a varint), so only a length-delimited first field or a group
+	// holding a length-delimited or group field is taken as a sign of a message.
+	switch typ {
+	case protowire.BytesType:
+		return true
+	case protowire.StartGroupType:
+		group, n := protowire.ConsumeGroup(num, b[n:])
+		if n < 0 || len(group) == 0 {
+			return false
+		}
+		_, inner, m := protowire.ConsumeTag(group)
+		return m > 0 && (inner == protowire.BytesType || inner == protowire.StartGroupType)
+	default:
+		return false
+	}
 }
 
 func isText(b []byte) bool {
