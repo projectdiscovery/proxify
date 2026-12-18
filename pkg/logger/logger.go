@@ -226,7 +226,9 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 		request := *resp.Request
 		request.Trailer = nil
-		if requestBody != nil {
+		// An uncaptured proxy request still has a live body owned by the transport.
+		// Only direct logger calls keep that body for the worker to read.
+		if requestBody != nil || martianID != "" || request.Body == nil {
 			request.Body = http.NoBody
 		}
 		loggedResp.Request = request.Clone(request.Context())
@@ -283,6 +285,10 @@ func (l *Logger) AsyncWrite() {
 			continue
 		}
 		httpData := transaction.HTTPTransaction
+		if httpData.Request == nil || httpData.Request.URL == nil {
+			// we can't do anything without a valid request
+			continue
+		}
 		if transaction.requestBody != nil {
 			body, trailer, err := transaction.requestBody.snapshot()
 			if err != nil {
@@ -306,11 +312,6 @@ func (l *Logger) AsyncWrite() {
 		}
 
 		l.writeHAR(transaction, httpData)
-
-		if httpData.Request == nil || httpData.Request.URL == nil {
-			// we can't do anything without a valid request
-			continue
-		}
 
 		// we have better options to handle this
 		// i.e Buffer reuse and normalizing request/response body (removing encoding etc)
@@ -393,8 +394,9 @@ func (l *Logger) AsyncWrite() {
 
 			// write response if available
 			if respChain != nil {
-				outputData.Data = respChain.FullResponse().Bytes()
-				outputData.RawData = respChain.FullResponse().Bytes()
+				respBytes := respChain.FullResponse().Bytes()
+				outputData.Data = respBytes
+				outputData.RawData = respBytes
 				outputData.Userdata.HasResponse = true
 				l.storeWriter(outputData)
 			}
