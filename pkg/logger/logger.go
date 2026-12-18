@@ -435,11 +435,13 @@ func (l *Logger) debugLogRequest(reqdump []byte, req *http.Request) {
 	}
 
 	contentType := req.Header.Get("Content-Type")
-	b, _ := io.ReadAll(req.Body)
-	req.Body = io.NopCloser(bytes.NewReader(b))
+	if req.Body != nil {
+		b, _ := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(b))
 
-	if isASCIICheckRequired(contentType) && !govalidator.IsPrintableASCII(string(b)) {
-		reqdump, _ = httputil.DumpRequest(req, false)
+		if isASCIICheckRequired(contentType) && !govalidator.IsPrintableASCII(string(b)) {
+			reqdump, _ = httputil.DumpRequest(req, false)
+		}
 	}
 
 	gologger.Silent().Msgf("%s", string(reqdump))
@@ -508,12 +510,13 @@ func (l *Logger) storeWriter(outputdata types.HTTPTransaction) {
 }
 
 // safeFileName makes a Host header value safe to use in a file name. The
-// value comes from the client, so every byte outside [A-Za-z0-9._:-]
-// (path separators included) becomes '_'.
+// value comes from the client, so every byte outside [A-Za-z0-9._-]
+// (path separators included) becomes '_'. That includes the port's ':',
+// which on Windows names an alternate data stream instead of the file.
 func safeFileName(host string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == ':', r == '-':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
 			return r
 		default:
 			return '_'

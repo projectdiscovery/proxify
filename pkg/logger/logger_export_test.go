@@ -290,3 +290,35 @@ func TestMalformedQueuedRequestDoesNotPanic(t *testing.T) {
 		t.Fatal("logger stopped processing after a malformed request")
 	}
 }
+
+func TestLogResponseWithNilRequestBodyWritesRecord(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out.jsonl")
+	l := newTestLogger(out, types.VerbosityDefault)
+	defer l.Close()
+
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": []string{"text/plain"}},
+		Body:       http.NoBody,
+		Request: &http.Request{
+			Method: "GET",
+			Header: http.Header{},
+			URL:    &url.URL{Scheme: "http", Host: "example.com", Path: "/"},
+		},
+	}
+	if err := l.LogResponse(resp, types.UserData{ID: "1", Host: "example.com", HasResponse: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(t, func() bool {
+		data, _ := os.ReadFile(out)
+		return strings.Contains(string(data), `"response"`)
+	}) {
+		data, _ := os.ReadFile(out)
+		t.Fatalf("no record written: %q", data)
+	}
+}
+
+func TestVeryVerboseNilRequestBodyDoesNotPanic(t *testing.T) {
+	l := &Logger{options: &OptionsLogger{Verbosity: types.VerbosityVeryVerbose}}
+	l.debugLogRequest([]byte("GET / HTTP/1.1\r\n\r\n"), &http.Request{Method: "GET", Header: http.Header{}})
+}
