@@ -286,7 +286,8 @@ func (l *Logger) AsyncWrite() {
 		}
 		httpData := transaction.HTTPTransaction
 		if httpData.Request == nil || httpData.Request.URL == nil {
-			// we can't do anything without a valid request
+			// we can't do anything without a valid request; a queued
+			// request without a URL would panic in DumpRequest
 			continue
 		}
 		if transaction.requestBody != nil {
