@@ -92,6 +92,7 @@ NETWORK:
    -dm, -dns-mapping string  Domain to IP DNS mapping (eg domain:ip,domain:ip,..)
    -r, -resolver string      Custom DNS resolvers to use (ip:port)
    -reverse string           Reverse proxy mode: forward every request on the HTTP listener to this URL (eg https://api.example.com)
+   -transparent              Transparent proxy mode: also accept requests redirected to the HTTP listener by a firewall rule and route them by Host header, intercepting TLS by SNI
 
 PROXY:
    -hp, -http-proxy string[]       Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)
@@ -284,6 +285,15 @@ For clients that cannot be pointed at a proxy (mobile apps, IoT, thick clients),
 
 ```shell
 proxify -ha 0.0.0.0:443 -reverse https://api.example.com
+```
+
+### Transparent proxy mode
+
+`-transparent` handles clients that ignore proxy settings without fixing a single target: traffic redirected to the HTTP listener is routed by its Host header, and TLS is intercepted with a certificate for the SNI name. Proxy-aware clients can keep using the same listener. Exclude proxify's own traffic from the redirect so it does not loop back. Also exclude destinations whose clients send no SNI (such as `https://<ip>`) or speak only HTTP/2 (such as gRPC): their TLS handshake with proxify fails. `-passthrough` and `-inspect` don't apply to redirected TLS, so they can't be combined with `-transparent`.
+
+```shell
+sudo -u proxify proxify -ha 127.0.0.1:8888 -transparent
+sudo iptables -t nat -A OUTPUT -p tcp -m multiport --dports 80,443 -m owner ! --uid-owner proxify -j REDIRECT --to-ports 8888
 ```
 
 ### Replay all traffic into burp
