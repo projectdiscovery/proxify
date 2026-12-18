@@ -3,26 +3,54 @@ package file
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/proxify/pkg/types"
 )
 
-func TestSaveRejectsNameOutsideFolder(t *testing.T) {
-	root := t.TempDir()
-	logs := filepath.Join(root, "cwd", "proxify_logs")
-	client, err := New(&Options{OutputFolder: logs})
+// A request Host becomes part of the log file name. A hostile host must not
+// escape the output folder.
+func TestSaveSanitizesTraversalInName(t *testing.T) {
+	base := t.TempDir()
+	folder := filepath.Join(base, "logs")
+	outside := filepath.Join(base, "escape")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := New(&Options{OutputFolder: folder})
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = client.Save(types.HTTPTransaction{Name: "../../outside-1fde6388dae4f50d", RawData: []byte("data")})
-	if err == nil {
-		t.Fatal("expected an error for a name that leaves the log folder")
-	}
-	if _, statErr := os.Stat(filepath.Join(root, "outside-1fde6388dae4f50d.txt")); !os.IsNotExist(statErr) {
-		t.Fatalf("file written outside the log folder: %v", statErr)
-	}
-	if err := client.Save(types.HTTPTransaction{Name: "example.com:8443-1fde6388dae4f50d", RawData: []byte("data")}); err != nil {
+	err = client.Save(types.HTTPTransaction{Name: "../escape/EVIL-1234", RawData: []byte("data")})
+	if err != nil {
 		t.Fatal(err)
+	}
+
+	matches, _ := filepath.Glob(filepath.Join(outside, "*"))
+	if len(matches) > 0 {
+		t.Fatalf("wrote outside the output folder: %v", matches)
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected one log file inside the folder, got %d", len(entries))
+	}
+	name := entries[0].Name()
+	if strings.Contains(name, "/") || strings.Contains(name, "..") {
+		t.Fatalf("unsafe file name %q", name)
+	}
+	data, err := os.ReadFile(filepath.Join(folder, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "data" {
+		t.Fatalf("log content = %q", data)
 	}
 }
