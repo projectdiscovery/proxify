@@ -340,12 +340,7 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 	boolSlice := []bool{}
 	for _, expr := range p.options.ResponseDSL {
 		m, _ := util.HTTPResponseToMap(resp)
-		v, err := dsl.EvalExpr(expr, m)
-		if err != nil {
-			gologger.Warning().Msgf("Could not evaluate response dsl: %s\n", err)
-		}
-		matched, _ := v.(bool)
-		boolSlice = append(boolSlice, err == nil && matched)
+		boolSlice = append(boolSlice, evalFilterDSL("response", expr, m))
 	}
 	if len(boolSlice) > 0 {
 		tmp := util.EvalBoolSlice(boolSlice)
@@ -367,6 +362,7 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		// set connection close header
 		// close connection if redirected to different host
 		if loc, err := resp.Location(); err == nil {
+			// host names are case-insensitive
 			if strings.EqualFold(loc.Host, resp.Request.Host) {
 				// if same host redirect do not close connection
 				return nil
@@ -427,13 +423,26 @@ func MatchReplaceRequest(req *http.Request, exprs []string) error {
 
 	// override original properties
 	req.Method = requestNew.Method
-	req.Host = requestNew.Host
+	if requestNew.Host != "" {
+		// ReadRequest moves the Host header into Host, so a rewritten Host
+		// line only takes effect through this field.
+		req.Host = requestNew.Host
+	}
 	req.Header = requestNew.Header
 	req.Body = requestNew.Body
 	req.ContentLength = requestNew.ContentLength
 	req.TransferEncoding = requestNew.TransferEncoding
 	req.Trailer = requestNew.Trailer
 	req.GetBody = nil
+	// A request read inside a MITM tunnel is dumped in origin-form, so the
+	// rebuilt URL has no scheme or host. Keep the ones the request was
+	// received with, or the round trip fails with "unsupported protocol scheme".
+	if requestNew.URL.Scheme == "" {
+		requestNew.URL.Scheme = req.URL.Scheme
+	}
+	if requestNew.URL.Host == "" {
+		requestNew.URL.Host = req.URL.Host
+	}
 	req.URL = requestNew.URL
 
 	return nil
@@ -619,7 +628,10 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return p.Dialer.Dial(ctx, network, addr)
 		},
-		ForceAttemptHTTP2:   true,
+		ForceAttemptHTTP2: true,
+		// Pass bodies through as the server sent them; do not add
+		// Accept-Encoding for clients that did not send it.
+		DisableCompression:  true,
 		MaxIdleConnsPerHost: -1,
 		MaxIdleConns:        0,
 		MaxConnsPerHost:     0,
@@ -793,4 +805,21 @@ func getProxifyServerMux() (*http.ServeMux, error) {
 		}
 	})
 	return mux, nil
+}
+
+// evalFilterDSL evaluates a filter expression to a bool. An expression that
+// fails, or that does not produce a bool (for example len(body)), does not
+// match; it must never take the proxy down.
+func evalFilterDSL(kind, expr string, m map[string]interface{}) bool {
+	v, err := dsl.EvalExpr(expr, m)
+	if err != nil {
+		gologger.Warning().Msgf("Could not evaluate %s dsl: %s\n", kind, err)
+		return false
+	}
+	matched, ok := v.(bool)
+	if !ok {
+		gologger.Warning().Msgf("The %s dsl %q returned %T, expected a boolean\n", kind, expr, v)
+		return false
+	}
+	return matched
 }
