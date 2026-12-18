@@ -66,6 +66,12 @@ func (r requestRules) validate() error {
 
 // apply reports whether req should be sent, after editing it in place.
 func (r requestRules) apply(req *http.Request) (bool, error) {
+	if len(r.filter) > 0 || len(r.matchReplace) > 0 {
+		// An absolute request line keeps the target in the dump the rules
+		// edit, so they can also send the request to another host.
+		req.RequestURI = req.URL.String()
+		defer func() { req.RequestURI = "" }()
+	}
 	if len(r.filter) > 0 {
 		// A filter on a header fails on requests without it; like proxify,
 		// treat that as a non-match instead of stopping the replay.
@@ -78,14 +84,10 @@ func (r requestRules) apply(req *http.Request) (bool, error) {
 		}
 	}
 	if len(r.matchReplace) > 0 {
-		// An absolute request line keeps the target in the dump the rules
-		// edit, so they can also send the request to another host.
-		req.RequestURI = req.URL.String()
 		// Without it the edited dump cannot delimit its body, and match-replace
 		// keeps it in step with the edited body.
 		req.Header.Set("Content-Length", strconv.FormatInt(req.ContentLength, 10))
 		err := proxify.MatchReplaceRequest(req, r.matchReplace)
-		req.RequestURI = ""
 		if err != nil {
 			return false, err
 		}

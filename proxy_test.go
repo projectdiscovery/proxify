@@ -1,6 +1,7 @@
 package proxify
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -189,6 +190,50 @@ func TestMatchReplaceRequestUpdatesFraming(t *testing.T) {
 	}
 	if err != nil || string(body) != "longer" {
 		t.Fatalf("body = %q, %v", body, err)
+	}
+}
+
+func TestMatchReplaceRequestNilBody(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "http://example.test/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MatchReplaceRequest(req, []string{`replace(request, 'GET', 'POST')`}); err != nil {
+		t.Fatal(err)
+	}
+	if req.Method != http.MethodPost {
+		t.Fatalf("Method = %q, want POST", req.Method)
+	}
+}
+
+func TestMatchReplaceRequestKeepsCustomHost(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "http://target.example.test/path", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "internal.example.test"
+	req.RequestURI = req.URL.String()
+	if err := MatchReplaceRequest(req, []string{`replace(request, '/path', '/v2')`}); err != nil {
+		t.Fatal(err)
+	}
+	if req.Host != "internal.example.test" {
+		t.Fatalf("Host = %q, want internal.example.test", req.Host)
+	}
+	if req.URL.Host != "target.example.test" || req.URL.Path != "/v2" {
+		t.Fatalf("URL = %q, want http://target.example.test/v2", req.URL)
+	}
+}
+
+func TestMatchReplaceRequestOriginFormHostEdit(t *testing.T) {
+	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader("GET /path HTTP/1.1\r\nHost: old.example.test\r\n\r\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MatchReplaceRequest(req, []string{`replace(request, 'Host: old.example.test', 'Host: new.example.test')`}); err != nil {
+		t.Fatal(err)
+	}
+	if req.Host != "new.example.test" {
+		t.Fatalf("Host = %q, want new.example.test", req.Host)
 	}
 }
 
