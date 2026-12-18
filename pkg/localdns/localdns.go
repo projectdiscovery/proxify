@@ -16,24 +16,39 @@ type Server struct {
 	records map[string]*tinydns.DnsRecord
 	tiny    *tinydns.TinyDNS
 	server  *dns.Server
+	conn    net.PacketConn
 }
 
 // New builds a server for listenAddr from mapping, given as
 // "domain:ip,domain:ip". IPv6 addresses become AAAA records.
 func New(listenAddr, upstream, mapping string) (*Server, error) {
 	records := parseMapping(mapping)
+	conn, err := net.ListenPacket("udp", listenAddr)
+	if err != nil {
+		return nil, err
+	}
+	var upstreams []string
+	if upstream != "" {
+		upstreams = []string{upstream}
+	}
 	tiny, err := tinydns.New(&tinydns.Options{
-		ListenAddress:   listenAddr,
-		UpstreamServers: []string{upstream},
+		ListenAddress:   conn.LocalAddr().String(),
+		UpstreamServers: upstreams,
 		Net:             "udp",
 		DnsRecords:      aRecords(records),
 	})
 	if err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
-	s := &Server{records: records, tiny: tiny}
-	s.server = &dns.Server{Addr: listenAddr, Net: "udp", Handler: s}
+	s := &Server{records: records, tiny: tiny, conn: conn}
+	s.server = &dns.Server{PacketConn: conn, Handler: s}
 	return s, nil
+}
+
+// Addr returns the bound listen address.
+func (s *Server) Addr() string {
+	return s.conn.LocalAddr().String()
 }
 
 // ServeDNS implements dns.Handler.
@@ -45,14 +60,15 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	s.tiny.ServeDNS(w, req)
 }
 
-// Run listens and serves until Close.
+// Run serves until Close.
 func (s *Server) Run() error {
-	return s.server.ListenAndServe()
+	return s.server.ActivateAndServe()
 }
 
 // Close stops the server.
 func (s *Server) Close() {
 	_ = s.server.Shutdown()
+	_ = s.conn.Close()
 	s.tiny.Close()
 }
 
