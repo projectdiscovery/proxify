@@ -223,11 +223,15 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		// An early response can arrive while the upload is still filling trailers.
 		// The worker uses the capture's final trailer copy instead.
 		martianID = requestMartianID(resp.Request)
+		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 		request := *resp.Request
 		request.Trailer = nil
-		request.Body = http.NoBody
+		// An uncaptured proxy request still has a live body owned by the transport.
+		// Only direct logger calls keep that body for the worker to read.
+		if requestBody != nil || martianID != "" || request.Body == nil {
+			request.Body = http.NoBody
+		}
 		loggedResp.Request = request.Clone(request.Context())
-		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 	}
 
 	// An upgraded body is a live connection, not an HTTP message body.
