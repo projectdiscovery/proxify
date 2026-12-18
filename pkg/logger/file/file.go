@@ -49,8 +49,11 @@ func (c *Client) Save(data types.HTTPTransaction) error {
 	var err error
 	logFile := fmt.Sprintf("%s.%s", sanitizeFileName(data.Name), "txt")
 	if c.options.OutputFolder != "" {
-		logPath := filepath.Join(c.options.OutputFolder, logFile)
 		// the name holds client data: never write outside the folder
+		if filepath.Dir(filepath.Join(c.options.OutputFolder, data.Name+".txt")) != filepath.Clean(c.options.OutputFolder) {
+			return fmt.Errorf("invalid log file name %q", data.Name+".txt")
+		}
+		logPath := filepath.Join(c.options.OutputFolder, logFile)
 		if filepath.Dir(logPath) != filepath.Clean(c.options.OutputFolder) {
 			return fmt.Errorf("invalid log file name %q", logFile)
 		}
