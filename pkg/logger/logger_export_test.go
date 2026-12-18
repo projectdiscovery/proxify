@@ -76,15 +76,41 @@ func TestStoresReceiveRequestAndResponseText(t *testing.T) {
 	store := &captureStore{}
 	l.Store = append(l.Store, store)
 
-	if err := l.LogRequest(postRequest("REQ_BODY_MARKER"), types.UserData{ID: "1", Host: "example.com"}); err != nil {
+	req := postRequest("REQ_BODY_MARKER")
+	if err := l.LogRequest(req, types.UserData{ID: "1", Host: "example.com"}); err != nil {
 		t.Fatal(err)
 	}
+	// What forwarding does with the live request body.
+	_, _ = io.ReadAll(req.Body)
+	_ = req.Body.Close()
 	if !waitFor(t, func() bool { return len(store.all()) >= 1 }) {
 		t.Fatal("store never received the request")
 	}
 	got := store.all()[0].DataString
 	if !strings.Contains(got, "REQ_BODY_MARKER") {
 		t.Fatalf("store payload for the request is %q, want the request text", got)
+	}
+
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": []string{"text/plain"}},
+		Body:       io.NopCloser(strings.NewReader("RESP_BODY_MARKER")),
+		Request:    req,
+	}
+	if err := l.LogResponse(resp, types.UserData{ID: "1", Host: "example.com", HasResponse: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !waitFor(t, func() bool {
+		for _, tx := range store.all() {
+			if tx.Userdata.HasResponse && strings.Contains(tx.DataString, "RESP_BODY_MARKER") {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("store never received the response text: %+v", store.all())
 	}
 }
 
@@ -129,7 +155,10 @@ func TestMalformedQueuedRequestDoesNotPanic(t *testing.T) {
 	// the logger must still process a good request afterwards
 	store := &captureStore{}
 	l.Store = append(l.Store, store)
-	_ = l.LogRequest(postRequest("AFTER"), types.UserData{ID: "2", Host: "example.com"})
+	after := postRequest("AFTER")
+	_ = l.LogRequest(after, types.UserData{ID: "2", Host: "example.com"})
+	_, _ = io.ReadAll(after.Body)
+	_ = after.Body.Close()
 	if !waitFor(t, func() bool { return len(store.all()) >= 1 }) {
 		t.Fatal("logger stopped processing after a malformed request")
 	}

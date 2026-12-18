@@ -223,11 +223,13 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		// An early response can arrive while the upload is still filling trailers.
 		// The worker uses the capture's final trailer copy instead.
 		martianID = requestMartianID(resp.Request)
+		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 		request := *resp.Request
 		request.Trailer = nil
-		request.Body = http.NoBody
+		if requestBody != nil {
+			request.Body = http.NoBody
+		}
 		loggedResp.Request = request.Clone(request.Context())
-		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 	}
 
 	// An upgraded body is a live connection, not an HTTP message body.
@@ -281,6 +283,10 @@ func (l *Logger) AsyncWrite() {
 			continue
 		}
 		httpData := transaction.HTTPTransaction
+		if httpData.Request == nil || httpData.Request.URL == nil {
+			// we can't do anything without a valid request
+			continue
+		}
 		if transaction.requestBody != nil {
 			body, trailer, err := transaction.requestBody.snapshot()
 			if err != nil {
@@ -304,11 +310,6 @@ func (l *Logger) AsyncWrite() {
 		}
 
 		l.writeHAR(transaction, httpData)
-
-		if httpData.Request == nil {
-			// we can't do anything without request
-			continue
-		}
 
 		// we have better options to handle this
 		// i.e Buffer reuse and normalizing request/response body (removing encoding etc)
@@ -384,14 +385,14 @@ func (l *Logger) AsyncWrite() {
 		if len(l.Store) > 0 {
 			// write request first
 			outputData := httpData
-			// outputData.Data = reqDump
+			outputData.Data = reqDump
 			outputData.RawData = reqDump
 			outputData.Userdata.HasResponse = false
 			l.storeWriter(outputData)
 
 			// write response if available
 			if respChain != nil {
-				// outputData.Data = respChain.FullResponse().Bytes()
+				outputData.Data = respChain.FullResponse().Bytes()
 				outputData.RawData = respChain.FullResponse().Bytes()
 				outputData.Userdata.HasResponse = true
 				l.storeWriter(outputData)
@@ -430,11 +431,13 @@ func (l *Logger) debugLogRequest(reqdump []byte, req *http.Request) {
 	}
 
 	contentType := req.Header.Get("Content-Type")
-	b, _ := io.ReadAll(req.Body)
-	req.Body = io.NopCloser(bytes.NewReader(b))
+	if req.Body != nil {
+		b, _ := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(b))
 
-	if isASCIICheckRequired(contentType) && !govalidator.IsPrintableASCII(string(b)) {
-		reqdump, _ = httputil.DumpRequest(req, false)
+		if isASCIICheckRequired(contentType) && !govalidator.IsPrintableASCII(string(b)) {
+			reqdump, _ = httputil.DumpRequest(req, false)
+		}
 	}
 
 	gologger.Silent().Msgf("%s", string(reqdump))
