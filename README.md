@@ -205,7 +205,7 @@ timestamp: "2024-02-20T01:40:40+05:30"
 
 **Files**:
 
-In Files format, each HTTP request and response pair is stored in separate files with the request followed by the response. Filenames are in format of `{{Host}}-{{randstr}}.txt`. Additionally, **dump-req** or **dump-resp** flag can be used for saving specific part of the request to the file.
+In Files format, each HTTP request and response pair is stored in separate files with the request followed by the response. Filenames are in format of `{{Host}}-{{randstr}}.txt`, where any character outside `[A-Za-z0-9._-]` in the host, such as the port's `:`, becomes `_`. Additionally, **dump-req** or **dump-resp** flag can be used for saving specific part of the request to the file.
 
 ```console
 proxify -store-response
