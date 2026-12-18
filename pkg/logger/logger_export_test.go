@@ -68,6 +68,18 @@ func postRequest(body string) *http.Request {
 	}
 }
 
+// LogRequest captures the body as the proxy forwards it. Reading the body to
+// EOF lets the async writer snapshot it, as forwarding does.
+func finishRequestBody(t *testing.T, req *http.Request) {
+	t.Helper()
+	if _, err := io.Copy(io.Discard, req.Body); err != nil {
+		t.Fatal(err)
+	}
+	if err := req.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The elasticsearch and kafka stores send DataString. It must carry the
 // request and response text, not an empty payload.
 func TestStoresReceiveRequestAndResponseText(t *testing.T) {
@@ -76,9 +88,11 @@ func TestStoresReceiveRequestAndResponseText(t *testing.T) {
 	store := &captureStore{}
 	l.Store = append(l.Store, store)
 
-	if err := l.LogRequest(postRequest("REQ_BODY_MARKER"), types.UserData{ID: "1", Host: "example.com"}); err != nil {
+	req := postRequest("REQ_BODY_MARKER")
+	if err := l.LogRequest(req, types.UserData{ID: "1", Host: "example.com"}); err != nil {
 		t.Fatal(err)
 	}
+	finishRequestBody(t, req)
 	if !waitFor(t, func() bool { return len(store.all()) >= 1 }) {
 		t.Fatal("store never received the request")
 	}
@@ -129,7 +143,9 @@ func TestMalformedQueuedRequestDoesNotPanic(t *testing.T) {
 	// the logger must still process a good request afterwards
 	store := &captureStore{}
 	l.Store = append(l.Store, store)
-	_ = l.LogRequest(postRequest("AFTER"), types.UserData{ID: "2", Host: "example.com"})
+	req := postRequest("AFTER")
+	_ = l.LogRequest(req, types.UserData{ID: "2", Host: "example.com"})
+	finishRequestBody(t, req)
 	if !waitFor(t, func() bool { return len(store.all()) >= 1 }) {
 		t.Fatal("logger stopped processing after a malformed request")
 	}
