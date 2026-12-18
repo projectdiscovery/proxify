@@ -223,13 +223,11 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		// An early response can arrive while the upload is still filling trailers.
 		// The worker uses the capture's final trailer copy instead.
 		martianID = requestMartianID(resp.Request)
-		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 		request := *resp.Request
 		request.Trailer = nil
-		if requestBody != nil {
-			request.Body = http.NoBody
-		}
+		request.Body = http.NoBody
 		loggedResp.Request = request.Clone(request.Context())
+		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 	}
 
 	// An upgraded body is a live connection, not an HTTP message body.
@@ -284,7 +282,8 @@ func (l *Logger) AsyncWrite() {
 		}
 		httpData := transaction.HTTPTransaction
 		if httpData.Request == nil || httpData.Request.URL == nil {
-			// we can't do anything without a valid request
+			// we can't do anything without a valid request; a queued
+			// request without a URL would panic in DumpRequest
 			continue
 		}
 		if transaction.requestBody != nil {
@@ -392,8 +391,9 @@ func (l *Logger) AsyncWrite() {
 
 			// write response if available
 			if respChain != nil {
-				outputData.Data = respChain.FullResponse().Bytes()
-				outputData.RawData = respChain.FullResponse().Bytes()
+				respBytes := respChain.FullResponse().Bytes()
+				outputData.Data = respBytes
+				outputData.RawData = respBytes
 				outputData.Userdata.HasResponse = true
 				l.storeWriter(outputData)
 			}
