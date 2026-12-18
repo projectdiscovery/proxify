@@ -58,7 +58,7 @@ type Logger struct {
 	harLogger  *har.Logger
 	writeDone  chan struct{}
 
-	// WebSocket and gRPC streams outlive their request and may log after Close.
+	// In-flight connections and streams may log after Close.
 	closeMu sync.RWMutex
 	closed  bool
 }

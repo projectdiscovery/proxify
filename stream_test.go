@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -32,18 +31,11 @@ func TestStreamingResponseReachesClientBeforeItEnds(t *testing.T) {
 	if err := certs.LoadCerts(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	// The proxy is still logging the stream when the test ends, so removing
-	// its output directory can race with a late write.
-	outDir, err := os.MkdirTemp("", "proxify-stream")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(outDir) })
 	addr := freeAddr(t)
 	p, err := NewProxy(&Options{
 		ListenAddrHTTP:  addr,
 		Verbosity:       types.VerbositySilent,
-		OutputDirectory: outDir,
+		OutputDirectory: t.TempDir(),
 		Elastic:         &elastic.Options{},
 		Kafka:           &kafka.Options{},
 	})
