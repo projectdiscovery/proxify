@@ -375,7 +375,7 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		// set connection close header
 		// close connection if redirected to different host
 		if loc, err := resp.Location(); err == nil {
-			if loc.Host == resp.Request.Host {
+			if strings.EqualFold(loc.Host, resp.Request.Host) {
 				// if same host redirect do not close connection
 				return nil
 			}
