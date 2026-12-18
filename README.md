@@ -305,7 +305,7 @@ replay -jsonl proxify_logs.jsonl
 replay -jsonl proxify_logs.jsonl -proxy http://127.0.0.1:8888
 ```
 
-`-request-dsl` resends only the requests that match, and `-request-match-replace-dsl` edits them first, with the same DSL as proxify. Both can be repeated. The rules see the request with an absolute request line, so they can also send it to another host.
+`-request-dsl` resends only the requests that match, and `-request-match-replace-dsl` edits them first, with the same DSL as proxify. Both can be repeated. The rules see the request with an absolute request line and no `Host` line, so a rule changes the target host by editing the request line. A request the filter cannot evaluate, such as one without the header it reads, is skipped.
 
 ```shell
 replay -jsonl proxify_logs.jsonl -request-dsl "contains(path, '/api/')" -request-match-replace-dsl "replace(request, 'session=user', 'session=admin')"

@@ -113,9 +113,47 @@ func TestReplayJSONLRules(t *testing.T) {
 }
 
 func TestReplayJSONLRejectsBadRule(t *testing.T) {
-	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/", http.NoBody)
-	err := replayJSONL(strings.NewReader(jsonlRecord(t, req)), http.DefaultClient, io.Discard, requestRules{filter: []string{"nosuchfunc(path)"}})
-	if err == nil || !strings.Contains(err.Error(), "line 1") {
-		t.Fatalf("err = %v, want a line 1 error", err)
+	var sent int
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent++ }))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/", http.NoBody)
+	input := jsonlRecord(t, req)
+	for _, rules := range []requestRules{
+		{filter: []string{"nosuchfunc(path)"}},
+		{matchReplace: []string{"replace(request,"}},
+	} {
+		if err := replayJSONL(strings.NewReader(input), srv.Client(), io.Discard, rules); err == nil {
+			t.Errorf("%+v: replay accepted an invalid rule", rules)
+		}
+	}
+	if sent != 0 {
+		t.Fatalf("sent %d requests before rejecting the rules", sent)
+	}
+}
+
+func TestReplayJSONLSkipsRequestsTheFilterCannotEvaluate(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.URL.Path)
+		mu.Unlock()
+	}))
+	defer srv.Close()
+
+	var lines []string
+	for _, path := range []string{"/with", "/without", "/with-again"} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, http.NoBody)
+		if path != "/without" {
+			req.Header.Set("Cookie", "session=1")
+		}
+		lines = append(lines, jsonlRecord(t, req))
+	}
+	rules := requestRules{filter: []string{`contains(cookie, "session=")`}}
+	if err := replayJSONL(strings.NewReader(strings.Join(lines, "\n")), srv.Client(), io.Discard, rules); err != nil {
+		t.Fatal(err)
+	}
+	if want := "/with|/with-again"; strings.Join(got, "|") != want {
+		t.Fatalf("server received %q, want %q", got, want)
 	}
 }

@@ -11,9 +11,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/projectdiscovery/dsl"
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/proxify"
 	"github.com/projectdiscovery/proxify/pkg/types"
 )
@@ -50,11 +54,27 @@ type requestRules struct {
 	matchReplace []string
 }
 
+// validate rejects expressions that do not compile, before any request is sent.
+func (r requestRules) validate() error {
+	for _, expr := range append(slices.Clone(r.filter), r.matchReplace...) {
+		if _, err := govaluate.NewEvaluableExpressionWithFunctions(expr, dsl.DefaultHelperFunctions); err != nil {
+			return fmt.Errorf("invalid expression %q: %w", expr, err)
+		}
+	}
+	return nil
+}
+
 // apply reports whether req should be sent, after editing it in place.
 func (r requestRules) apply(req *http.Request) (bool, error) {
 	if len(r.filter) > 0 {
-		if matched, err := proxify.MatchRequestDSL(req, r.filter); err != nil || !matched {
-			return false, err
+		// A filter on a header fails on requests without it; like proxify,
+		// treat that as a non-match instead of stopping the replay.
+		matched, err := proxify.MatchRequestDSL(req, r.filter)
+		if err != nil {
+			gologger.Warning().Msgf("Could not evaluate request dsl: %s\n", err)
+		}
+		if !matched {
+			return false, nil
 		}
 	}
 	if len(r.matchReplace) > 0 {
@@ -75,9 +95,12 @@ func (r requestRules) apply(req *http.Request) (bool, error) {
 
 // replayJSONL resends the requests in proxify JSONL output that pass rules, in
 // order, and writes one status line per request to out. A request that fails
-// to send is reported and skipped; a line that is not valid JSON, or a rule
-// that fails to evaluate, stops the replay.
+// to send is reported and skipped, as is one the filter cannot evaluate; a line
+// that is not valid JSON, or a match-replace rule that fails, stops the replay.
 func replayJSONL(in io.Reader, client *http.Client, out io.Writer, rules requestRules) error {
+	if err := rules.validate(); err != nil {
+		return err
+	}
 	r := bufio.NewReader(in)
 	for lineNo := 1; ; lineNo++ {
 		line, readErr := r.ReadBytes('\n')
