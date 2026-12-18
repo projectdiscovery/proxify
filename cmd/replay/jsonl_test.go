@@ -55,8 +55,11 @@ func TestReplayJSONL(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"GET /a?q=1 one ", "POST /b two payload"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("server received %q, want %q", got, want)
+	mu.Lock()
+	received := strings.Join(got, "|")
+	mu.Unlock()
+	if received != strings.Join(want, "|") {
+		t.Fatalf("server received %q, want %q", received, want)
 	}
 	// Counting the bare status would also match a port such as 41837.
 	if lines := strings.Count(out.String(), "[418]"); lines != 2 {
@@ -104,8 +107,11 @@ func TestReplayJSONLRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "other POST /api/users role=admin"
-	if strings.Join(got, "|") != want {
-		t.Fatalf("servers received %q, want %q", got, want)
+	mu.Lock()
+	received := strings.Join(got, "|")
+	mu.Unlock()
+	if received != want {
+		t.Fatalf("servers received %q, want %q", received, want)
 	}
 	if !strings.Contains(out.String(), other.URL+"/api/users") {
 		t.Fatalf("output %q does not show the edited target", out.String())
@@ -153,7 +159,62 @@ func TestReplayJSONLSkipsRequestsTheFilterCannotEvaluate(t *testing.T) {
 	if err := replayJSONL(strings.NewReader(strings.Join(lines, "\n")), srv.Client(), io.Discard, rules); err != nil {
 		t.Fatal(err)
 	}
-	if want := "/with|/with-again"; strings.Join(got, "|") != want {
-		t.Fatalf("server received %q, want %q", got, want)
+	mu.Lock()
+	received := strings.Join(got, "|")
+	mu.Unlock()
+	if want := "/with|/with-again"; received != want {
+		t.Fatalf("server received %q, want %q", received, want)
+	}
+}
+
+func decodedRecord(t *testing.T, line string) types.HTTPRequestResponseLog {
+	t.Helper()
+	var record types.HTTPRequestResponseLog
+	if err := json.Unmarshal([]byte(line), &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func TestReplayRulesFilterSeesAbsoluteRequestLine(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodGet, "http://api.example.test/v1/users", http.NoBody)
+	req.Host = "internal.example.test"
+	replayed, err := recordToRequest(decodedRecord(t, jsonlRecord(t, req)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := requestRules{filter: []string{
+		`contains(request, "GET http://api.example.test/v1/users HTTP/1.1")`,
+		`contains(request, "Host:") == false`,
+	}}
+	send, err := rules.apply(replayed)
+	if err != nil || !send {
+		t.Fatalf("send = %v, err = %v; want true, nil", send, err)
+	}
+	if replayed.RequestURI != "" {
+		t.Fatalf("RequestURI = %q after apply, want empty", replayed.RequestURI)
+	}
+}
+
+func TestReplayRulesKeepCustomHost(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodGet, "http://target.example.test/api", http.NoBody)
+	req.Host = "internal.example.test"
+	replayed, err := recordToRequest(decodedRecord(t, jsonlRecord(t, req)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := requestRules{matchReplace: []string{`replace(request, '/api', '/v2')`}}
+	send, err := rules.apply(replayed)
+	if err != nil || !send {
+		t.Fatalf("send = %v, err = %v; want true, nil", send, err)
+	}
+	if replayed.Host != "internal.example.test" {
+		t.Fatalf("Host = %q, want internal.example.test", replayed.Host)
+	}
+	if replayed.URL.Host != "target.example.test" || replayed.URL.Path != "/v2" {
+		t.Fatalf("URL = %q, want http://target.example.test/v2", replayed.URL)
+	}
+	if replayed.RequestURI != "" {
+		t.Fatalf("RequestURI = %q after apply, want empty", replayed.RequestURI)
 	}
 }
