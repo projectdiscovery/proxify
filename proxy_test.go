@@ -602,3 +602,72 @@ func TestUpstreamSOCKS5ProxyURLAndBareHost(t *testing.T) {
 		})
 	}
 }
+
+func TestEvalFilterDSLNeverPanicsOnNonBool(t *testing.T) {
+	m := map[string]interface{}{"body": "abc", "status_code": 200}
+	for expr, want := range map[string]bool{
+		"len(body)":                 false, // number, not a bool
+		"body":                      false, // string
+		"status_code == 200":        true,
+		"status_code == 404":        false,
+		"contains(body, 'b')":       true,
+		"this is not valid dsl ((":  false,
+		"undefined_variable == 'x'": false,
+	} {
+		got := false
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%q panicked: %v", expr, r)
+				}
+			}()
+			got = evalFilterDSL("response", expr, m)
+		}()
+		if got != want {
+			t.Errorf("%q = %v, want %v", expr, got, want)
+		}
+	}
+}
+
+func TestMatchReplaceRequestHonorsRewrittenHostHeader(t *testing.T) {
+	p := &Proxy{options: &Options{RequestMatchReplaceDSL: []string{`replace(request, "Host: example.com", "Host: other.test")`}}}
+	req, _ := http.NewRequest(http.MethodGet, "http://example.com/a", nil)
+	req.Host = "example.com"
+	req.RequestURI = ""
+	req.Body = http.NoBody
+	if err := p.MatchReplaceRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Host != "other.test" {
+		t.Errorf("Host = %q, want other.test", req.Host)
+	}
+}
+
+func TestMatchReplaceRequestKeepsSchemeAndHost(t *testing.T) {
+	p := &Proxy{options: &Options{RequestMatchReplaceDSL: []string{`replace(request, "/old", "/new")`}}}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com:8443/old?x=1", nil)
+	req.RequestURI = "/old?x=1"
+	req.Body = http.NoBody
+	if err := p.MatchReplaceRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	if got := req.URL.String(); got != "https://example.com:8443/new?x=1" {
+		t.Errorf("URL = %q, want https://example.com:8443/new?x=1", got)
+	}
+}
+
+func TestRoundTripperDoesNotAddAcceptEncoding(t *testing.T) {
+	p := &Proxy{options: &Options{}}
+	rt, err := p.getRoundTripper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the round tripper splits HTTP/1 and HTTP/2; both must keep bodies as sent
+	hop, ok := rt.(*hopByHopRoundTripper)
+	if !ok {
+		t.Fatalf("unexpected round tripper %T", rt)
+	}
+	if !hop.h1.DisableCompression || !hop.h2.DisableCompression {
+		t.Errorf("both transports must set DisableCompression so absent Accept-Encoding stays absent")
+	}
+}

@@ -56,6 +56,16 @@ func waitFor(t *testing.T, cond func() bool) bool {
 	return cond()
 }
 
+// forward reads the request body to EOF the way the upstream transport does
+// after the logger has captured it. The logger waits for that read before it
+// stores the request, so a test must do the same.
+func forward(t *testing.T, req *http.Request) {
+	t.Helper()
+	if _, err := io.Copy(io.Discard, req.Body); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func postRequest(body string) *http.Request {
 	return &http.Request{
 		Method: "POST",
@@ -76,9 +86,11 @@ func TestStoresReceiveRequestAndResponseText(t *testing.T) {
 	store := &captureStore{}
 	l.Store = append(l.Store, store)
 
-	if err := l.LogRequest(postRequest("REQ_BODY_MARKER"), types.UserData{ID: "1", Host: "example.com"}); err != nil {
+	req := postRequest("REQ_BODY_MARKER")
+	if err := l.LogRequest(req, types.UserData{ID: "1", Host: "example.com"}); err != nil {
 		t.Fatal(err)
 	}
+	forward(t, req)
 	if !waitFor(t, func() bool { return len(store.all()) >= 1 }) {
 		t.Fatal("store never received the request")
 	}
@@ -96,6 +108,12 @@ func TestVeryVerboseKeepsRequestBodyInOutput(t *testing.T) {
 	defer l.Close()
 
 	req := postRequest("SECRET_BODY_123")
+	// the proxy logs the request before its response, and the body is
+	// captured on that first call
+	if err := l.LogRequest(req, types.UserData{ID: "1", Host: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	forward(t, req)
 	resp := &http.Response{
 		StatusCode: 200,
 		Header:     http.Header{},
@@ -129,7 +147,9 @@ func TestMalformedQueuedRequestDoesNotPanic(t *testing.T) {
 	// the logger must still process a good request afterwards
 	store := &captureStore{}
 	l.Store = append(l.Store, store)
-	_ = l.LogRequest(postRequest("AFTER"), types.UserData{ID: "2", Host: "example.com"})
+	after := postRequest("AFTER")
+	_ = l.LogRequest(after, types.UserData{ID: "2", Host: "example.com"})
+	forward(t, after)
 	if !waitFor(t, func() bool { return len(store.all()) >= 1 }) {
 		t.Fatal("logger stopped processing after a malformed request")
 	}

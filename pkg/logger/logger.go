@@ -281,6 +281,11 @@ func (l *Logger) AsyncWrite() {
 			continue
 		}
 		httpData := transaction.HTTPTransaction
+		if httpData.Request == nil || httpData.Request.URL == nil {
+			// we can't do anything without a valid request; a queued
+			// request without a URL would panic in DumpRequest
+			continue
+		}
 		if transaction.requestBody != nil {
 			body, trailer, err := transaction.requestBody.snapshot()
 			if err != nil {
@@ -304,11 +309,6 @@ func (l *Logger) AsyncWrite() {
 		}
 
 		l.writeHAR(transaction, httpData)
-
-		if httpData.Request == nil {
-			// we can't do anything without request
-			continue
-		}
 
 		// we have better options to handle this
 		// i.e Buffer reuse and normalizing request/response body (removing encoding etc)
@@ -384,14 +384,14 @@ func (l *Logger) AsyncWrite() {
 		if len(l.Store) > 0 {
 			// write request first
 			outputData := httpData
-			// outputData.Data = reqDump
+			outputData.Data = reqDump
 			outputData.RawData = reqDump
 			outputData.Userdata.HasResponse = false
 			l.storeWriter(outputData)
 
 			// write response if available
 			if respChain != nil {
-				// outputData.Data = respChain.FullResponse().Bytes()
+				outputData.Data = respChain.FullResponse().Bytes()
 				outputData.RawData = respChain.FullResponse().Bytes()
 				outputData.Userdata.HasResponse = true
 				l.storeWriter(outputData)
