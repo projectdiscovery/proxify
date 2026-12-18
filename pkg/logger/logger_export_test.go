@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/martian/v3"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
@@ -56,16 +57,6 @@ func waitFor(t *testing.T, cond func() bool) bool {
 	return cond()
 }
 
-// forward reads the request body to EOF the way the upstream transport does
-// after the logger has captured it. The logger waits for that read before it
-// stores the request, so a test must do the same.
-func forward(t *testing.T, req *http.Request) {
-	t.Helper()
-	if _, err := io.Copy(io.Discard, req.Body); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func postRequest(body string) *http.Request {
 	return &http.Request{
 		Method: "POST",
@@ -75,6 +66,18 @@ func postRequest(body string) *http.Request {
 		Host:   "example.com",
 		Proto:  "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
 		ContentLength: int64(len(body)),
+	}
+}
+
+// LogRequest captures the body as the proxy forwards it. Reading the body to
+// EOF lets the async writer snapshot it, as forwarding does.
+func finishRequestBody(t *testing.T, req *http.Request) {
+	t.Helper()
+	if _, err := io.Copy(io.Discard, req.Body); err != nil {
+		t.Fatal(err)
+	}
+	if err := req.Body.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -90,7 +93,7 @@ func TestStoresReceiveRequestAndResponseText(t *testing.T) {
 	if err := l.LogRequest(req, types.UserData{ID: "1", Host: "example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	forward(t, req)
+	finishRequestBody(t, req)
 	if !waitFor(t, func() bool { return len(store.all()) >= 1 }) {
 		t.Fatal("store never received the request")
 	}
@@ -98,6 +101,145 @@ func TestStoresReceiveRequestAndResponseText(t *testing.T) {
 	if !strings.Contains(got, "REQ_BODY_MARKER") {
 		t.Fatalf("store payload for the request is %q, want the request text", got)
 	}
+
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader("RESP_BODY_MARKER")),
+		Request:    req,
+	}
+	if err := l.LogResponse(resp, types.UserData{ID: "1", Host: "example.com", HasResponse: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Fatal(err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(t, func() bool {
+		for _, data := range store.all() {
+			if data.Userdata.HasResponse && strings.Contains(data.DataString, "RESP_BODY_MARKER") {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatal("store never received the response text")
+	}
+}
+
+type liveBody struct {
+	data   string
+	read   bool
+	closed bool
+}
+
+func (b *liveBody) Read(p []byte) (int, error) {
+	b.read = true
+	if b.data == "" {
+		return 0, io.EOF
+	}
+	n := copy(p, b.data)
+	b.data = b.data[n:]
+	return n, nil
+}
+
+func (b *liveBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+// A response logged for a request that skipped LogRequest (OnRequestCallback)
+// must not drain the live request body the transport owns.
+func TestLogResponseLeavesUncapturedProxyRequestBodyAlone(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out.jsonl")
+	l := newTestLogger(out, types.VerbosityVeryVerbose)
+
+	body := &liveBody{data: "live request body"}
+	req := postRequest("")
+	req.Body = body
+	_, remove, err := martian.TestContext(req, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remove()
+
+	resp := &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{},
+		Body:       http.NoBody,
+		Request:    req,
+	}
+	if err := l.LogResponse(resp, types.UserData{ID: "1", Host: "example.com", HasResponse: true}); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+
+	if body.read || body.closed {
+		t.Fatalf("logger consumed live request body: read=%t closed=%t", body.read, body.closed)
+	}
+}
+
+// A response whose request has no body must not panic the async writer under -vv.
+func TestLogResponseNilRequestBodyUnderVeryVerbose(t *testing.T) {
+	for _, withContext := range []bool{false, true} {
+		name := "no context"
+		if withContext {
+			name = "martian context"
+		}
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out.jsonl")
+			l := newTestLogger(out, types.VerbosityVeryVerbose)
+
+			req := postRequest("")
+			req.Body = nil
+			if withContext {
+				_, remove, err := martian.TestContext(req, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer remove()
+			}
+
+			resp := &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{},
+				Body:       http.NoBody,
+				Request:    req,
+			}
+			if err := l.LogResponse(resp, types.UserData{ID: "1", Host: "example.com", HasResponse: true}); err != nil {
+				t.Fatal(err)
+			}
+			if !waitFor(t, func() bool {
+				data, _ := os.ReadFile(out)
+				return strings.Contains(string(data), `"response"`)
+			}) {
+				t.Fatal("logger did not write the response")
+			}
+			l.Close()
+		})
+	}
+}
+
+// A queued request with no URL must not panic HAR logging before the guard.
+func TestNilURLRequestWithHARDoesNotPanic(t *testing.T) {
+	l := NewLogger(&OptionsLogger{
+		OutputHar: filepath.Join(t.TempDir(), "traffic.har"),
+		Elastic:   &elastic.Options{},
+		Kafka:     &kafka.Options{},
+	})
+	req := &http.Request{Method: "GET", Header: http.Header{}}
+	_, remove, err := martian.TestContext(req, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remove()
+
+	if err := l.LogRequest(req, types.UserData{ID: "bad", Host: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
 }
 
 // -vv prints the request body for debugging. That must not consume the body
@@ -108,12 +250,6 @@ func TestVeryVerboseKeepsRequestBodyInOutput(t *testing.T) {
 	defer l.Close()
 
 	req := postRequest("SECRET_BODY_123")
-	// the proxy logs the request before its response, and the body is
-	// captured on that first call
-	if err := l.LogRequest(req, types.UserData{ID: "1", Host: "example.com"}); err != nil {
-		t.Fatal(err)
-	}
-	forward(t, req)
 	resp := &http.Response{
 		StatusCode: 200,
 		Header:     http.Header{},
@@ -147,9 +283,9 @@ func TestMalformedQueuedRequestDoesNotPanic(t *testing.T) {
 	// the logger must still process a good request afterwards
 	store := &captureStore{}
 	l.Store = append(l.Store, store)
-	after := postRequest("AFTER")
-	_ = l.LogRequest(after, types.UserData{ID: "2", Host: "example.com"})
-	forward(t, after)
+	req := postRequest("AFTER")
+	_ = l.LogRequest(req, types.UserData{ID: "2", Host: "example.com"})
+	finishRequestBody(t, req)
 	if !waitFor(t, func() bool { return len(store.all()) >= 1 }) {
 		t.Fatal("logger stopped processing after a malformed request")
 	}
