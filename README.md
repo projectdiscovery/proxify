@@ -289,7 +289,7 @@ proxify -ha 0.0.0.0:443 -reverse https://api.example.com
 
 ### Transparent proxy mode
 
-`-transparent` handles clients that ignore proxy settings without fixing a single target: traffic redirected to the HTTP listener is routed by its Host header, and TLS is intercepted with a certificate for the SNI name. Proxy-aware clients can keep using the same listener. Exclude proxify's own traffic from the redirect so it does not loop back.
+`-transparent` handles clients that ignore proxy settings without fixing a single target: traffic redirected to the HTTP listener is routed by its Host header, and TLS is intercepted with a certificate for the SNI name. Proxy-aware clients can keep using the same listener. Exclude proxify's own traffic from the redirect so it does not loop back. Also exclude destinations whose clients send no SNI (such as `https://<ip>`) or speak only HTTP/2 (such as gRPC): their TLS handshake with proxify fails. `-passthrough` and `-inspect` don't apply to redirected TLS, so they can't be combined with `-transparent`.
 
 ```shell
 sudo -u proxify proxify -ha 127.0.0.1:8888 -transparent
