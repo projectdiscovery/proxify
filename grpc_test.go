@@ -63,6 +63,7 @@ func TestGRPCMessagesAreLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stop := stopProxyOnCleanup(t, p)
 	go func() { _ = p.Run() }()
 	waitListening(t, addr)
 
@@ -102,7 +103,7 @@ func TestGRPCMessagesAreLogged(t *testing.T) {
 	}
 	tr.CloseIdleConnections()
 	time.Sleep(200 * time.Millisecond)
-	p.Stop()
+	stop()
 
 	data, err := os.ReadFile(out)
 	if err != nil {
