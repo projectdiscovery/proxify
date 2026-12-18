@@ -426,7 +426,7 @@ func MatchReplaceRequest(req *http.Request, exprs []string) error {
 	// httputil.DumpRequest leaves out the Host header line when the request
 	// line is absolute, and http.ReadRequest then takes Host from the URL.
 	// Keep the request's Host when the rules did not change the URL's host.
-	if req.Host != "" && req.URL != nil && req.URL.Host != "" && requestNew.URL != nil && req.URL.Host == requestNew.URL.Host {
+	if req.Host != "" && req.URL != nil && req.URL.Host != "" && requestNew.URL != nil && strings.EqualFold(req.URL.Host, requestNew.URL.Host) {
 		requestNew.Host = req.Host
 	}
 

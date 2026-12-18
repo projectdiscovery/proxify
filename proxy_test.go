@@ -192,6 +192,24 @@ func TestMatchReplaceRequestKeepsCustomHost(t *testing.T) {
 	}
 }
 
+func TestMatchReplaceRequestKeepsCustomHostOnCaseChange(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "http://target.example.test/api", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "internal.example.test"
+	req.RequestURI = req.URL.String()
+	if err := MatchReplaceRequest(req, []string{`replace(request, 'target.example.test', 'TARGET.example.test')`}); err != nil {
+		t.Fatal(err)
+	}
+	if req.Host != "internal.example.test" {
+		t.Fatalf("Host = %q, want internal.example.test", req.Host)
+	}
+	if req.URL.Host != "TARGET.example.test" || req.URL.Path != "/api" {
+		t.Fatalf("URL = %q, want http://TARGET.example.test/api", req.URL)
+	}
+}
+
 func TestMatchReplaceRequestOriginFormHostEdit(t *testing.T) {
 	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader("GET /path HTTP/1.1\r\nHost: old.example.test\r\n\r\n")))
 	if err != nil {
