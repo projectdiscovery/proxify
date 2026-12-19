@@ -37,6 +37,8 @@ func TestSOCKS5ListenerTunnelsThroughHTTPListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Stopping drains the log writer before the output folder is removed.
+	t.Cleanup(p.Stop)
 	go func() { _ = p.Run() }()
 	waitListening(t, socksAddr)
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +26,37 @@ import (
 	"github.com/projectdiscovery/proxify/pkg/types"
 	"github.com/things-go/go-socks5"
 )
+
+func stopProxyOnCleanup(t *testing.T, p *Proxy) func() {
+	t.Helper()
+	var once sync.Once
+	stop := func() { once.Do(p.Stop) }
+	t.Cleanup(stop)
+	return stop
+}
+
+func TestStopProxyOnCleanupStopsLogger(t *testing.T) {
+	p := &Proxy{logger: logger.NewLogger(&logger.OptionsLogger{
+		OutputFolder: t.TempDir(),
+		Elastic:      &elastic.Options{},
+		Kafka:        &kafka.Options{},
+	})}
+	t.Cleanup(func() {
+		stopped := true
+		func() {
+			defer func() {
+				if recover() == nil {
+					stopped = false
+				}
+			}()
+			p.Stop()
+		}()
+		if !stopped {
+			t.Fatal("stopProxyOnCleanup did not stop the logger on cleanup")
+		}
+	})
+	stopProxyOnCleanup(t, p)
+}
 
 func TestProxyForwardsPOSTBody(t *testing.T) {
 	for _, chunked := range []bool{false, true} {
