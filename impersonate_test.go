@@ -134,7 +134,7 @@ func connectProxy(t *testing.T) (addr string, targets func() []string) {
 func TestTLSImpersonateThroughUpstreamHTTPProxy(t *testing.T) {
 	srv, lastHello := helloRecorder(t)
 	proxyAddr, targets := connectProxy(t)
-	upstream, err := newHTTPProxyRoundRobinDialer([]string{"http://" + proxyAddr})
+	upstream, err := newHTTPProxyRoundRobinDialer(1, []string{"http://" + proxyAddr})
 	if err != nil {
 		t.Fatal(err)
 	}
