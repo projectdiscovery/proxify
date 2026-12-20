@@ -17,7 +17,7 @@ import (
 
 func newFilterTestProxy(t *testing.T, options *Options) *Proxy {
 	t.Helper()
-	return &Proxy{
+	p := &Proxy{
 		options: options,
 		logger: logger.NewLogger(&logger.OptionsLogger{
 			OutputFolder: t.TempDir(),
@@ -25,6 +25,8 @@ func newFilterTestProxy(t *testing.T, options *Options) *Proxy {
 			Kafka:        &kafka.Options{},
 		}),
 	}
+	t.Cleanup(p.Stop)
+	return p
 }
 
 func newFilterTestRequest(t *testing.T) *http.Request {
@@ -46,6 +48,8 @@ func newFilterTestRequest(t *testing.T) *http.Request {
 func TestNonBoolRequestFilterDSLDoesNotPanic(t *testing.T) {
 	p := newFilterTestProxy(t, &Options{RequestDSL: []string{"md5(request)"}})
 	req := newFilterTestRequest(t)
+	// Close the body logged by ModifyRequest so the logger drains on cleanup.
+	defer func() { _ = req.Body.Close() }()
 
 	if err := p.ModifyRequest(req); err != nil {
 		t.Fatalf("unexpected error: %s", err)
@@ -56,8 +60,32 @@ func TestNonBoolResponseFilterDSLDoesNotPanic(t *testing.T) {
 	p := newFilterTestProxy(t, &Options{ResponseDSL: []string{"md5(response)"}})
 	req := newFilterTestRequest(t)
 	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Request: req, ContentLength: 2, Body: io.NopCloser(strings.NewReader("ok"))}
+	// Close the body logged by ModifyResponse so the logger drains on cleanup.
+	defer func() { _ = resp.Body.Close() }()
 
 	if err := p.ModifyResponse(resp); err != nil {
 		t.Fatalf("unexpected error: %s", err)
 	}
+}
+
+func TestFilterTestProxyStopsLoggerOnCleanup(t *testing.T) {
+	t.Run("proxy", func(t *testing.T) {
+		var p *Proxy
+		// Registered before newFilterTestProxy so it runs after the proxy cleanup.
+		t.Cleanup(func() {
+			stopped := true
+			func() {
+				defer func() {
+					if recover() == nil {
+						stopped = false
+					}
+				}()
+				p.Stop()
+			}()
+			if !stopped {
+				t.Fatal("newFilterTestProxy did not stop its logger on cleanup")
+			}
+		})
+		p = newFilterTestProxy(t, &Options{})
+	})
 }
