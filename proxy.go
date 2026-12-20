@@ -40,6 +40,10 @@ import (
 type OnRequestFunc func(req *http.Request, ctx *martian.Context) error
 type OnResponseFunc func(resp *http.Response, ctx *martian.Context) error
 
+// defaultMappingDNSAddr is the loopback listener used when a DNS mapping is
+// configured without -dns-addr. Port 0 picks a free port.
+const defaultMappingDNSAddr = "127.0.0.1:0"
+
 type Options struct {
 	DumpRequest                 bool
 	DumpResponse                bool
@@ -129,13 +133,23 @@ func NewProxy(options *Options) (*Proxy, error) {
 	})
 
 	var tDNS *localdns.Server
+	started := false
+	defer func() {
+		if tDNS != nil && !started {
+			tDNS.Close()
+		}
+	}()
 
 	fastdialerOptions := fastdialer.DefaultOptions
 	fastdialerOptions.EnableFallback = true
 	fastdialerOptions.Deny = options.Deny
 	fastdialerOptions.Allow = options.Allow
-	if options.ListenDNSAddr != "" {
-		host, port, err := net.SplitHostPort(options.ListenDNSAddr)
+	listenDNSAddr := options.ListenDNSAddr
+	if listenDNSAddr == "" && options.DNSMapping != "" {
+		listenDNSAddr = defaultMappingDNSAddr
+	}
+	if listenDNSAddr != "" {
+		host, _, err := net.SplitHostPort(listenDNSAddr)
 		if err != nil {
 			return nil, err
 		}
@@ -145,15 +159,23 @@ func NewProxy(options *Options) (*Proxy, error) {
 		case "::":
 			host = "::1"
 		}
-		tDNS, err = localdns.New(options.ListenDNSAddr, options.DNSFallbackResolver, options.DNSMapping)
+		tDNS, err = localdns.New(listenDNSAddr, options.DNSFallbackResolver, options.DNSMapping)
 		if err != nil {
 			return nil, err
 		}
+		_, port, err := net.SplitHostPort(tDNS.Addr())
+		if err != nil {
+			return nil, err
+		}
+		// System resolvers and the hosts file come first otherwise, and either
+		// one that answers the name would bypass -dns-mapping.
+		fastdialerOptions.ResolversFile = false
+		fastdialerOptions.HostsFile = false
 		fastdialerOptions.BaseResolvers = []string{net.JoinHostPort(host, port)}
 	}
 
 	if len(options.UpstreamHTTPProxies) > 0 {
-		proxyDialer, err := newHTTPProxyRoundRobinDialer(options.UpstreamHTTPProxies)
+		proxyDialer, err := newHTTPProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamHTTPProxies)
 		if err != nil {
 			return nil, err
 		}
@@ -161,7 +183,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 	}
 
 	if len(options.UpstreamSOCKS5Proxies) > 0 {
-		dialer, err := newSOCKS5ProxyRoundRobinDialer(options.UpstreamSOCKS5Proxies)
+		dialer, err := newSOCKS5ProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamSOCKS5Proxies)
 		if err != nil {
 			return nil, err
 		}
@@ -225,6 +247,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 
 	proxy.socks5Proxy = socks5Proxy
 
+	started = true
 	return proxy, nil
 }
 
@@ -261,12 +284,7 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 	boolSlice := []bool{}
 	for _, expr := range p.options.RequestDSL {
 		m, _ := util.HTTPRequestToMap(req)
-		v, err := dsl.EvalExpr(expr, m)
-		if err != nil {
-			gologger.Warning().Msgf("Could not evaluate request dsl: %s\n", err)
-		}
-		matched, _ := v.(bool)
-		boolSlice = append(boolSlice, err == nil && matched)
+		boolSlice = append(boolSlice, evalFilterDSL("request", expr, m))
 	}
 	// evaluate bool array to get match status
 	if len(boolSlice) > 0 {
@@ -327,12 +345,7 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 	boolSlice := []bool{}
 	for _, expr := range p.options.ResponseDSL {
 		m, _ := util.HTTPResponseToMap(resp)
-		v, err := dsl.EvalExpr(expr, m)
-		if err != nil {
-			gologger.Warning().Msgf("Could not evaluate response dsl: %s\n", err)
-		}
-		matched, _ := v.(bool)
-		boolSlice = append(boolSlice, err == nil && matched)
+		boolSlice = append(boolSlice, evalFilterDSL("response", expr, m))
 	}
 	if len(boolSlice) > 0 {
 		tmp := util.EvalBoolSlice(boolSlice)
@@ -354,7 +367,8 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		// set connection close header
 		// close connection if redirected to different host
 		if loc, err := resp.Location(); err == nil {
-			if loc.Host == resp.Request.Host {
+			// host names are case-insensitive
+			if strings.EqualFold(loc.Host, resp.Request.Host) {
 				// if same host redirect do not close connection
 				return nil
 			}
@@ -408,13 +422,26 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 
 	// override original properties
 	req.Method = requestNew.Method
-	req.Host = requestNew.Host
+	if requestNew.Host != "" {
+		// ReadRequest moves the Host header into Host, so a rewritten Host
+		// line only takes effect through this field.
+		req.Host = requestNew.Host
+	}
 	req.Header = requestNew.Header
 	req.Body = requestNew.Body
 	req.ContentLength = requestNew.ContentLength
 	req.TransferEncoding = requestNew.TransferEncoding
 	req.Trailer = requestNew.Trailer
 	req.GetBody = nil
+	// A request read inside a MITM tunnel is dumped in origin-form, so the
+	// rebuilt URL has no scheme or host. Keep the ones the request was
+	// received with, or the round trip fails with "unsupported protocol scheme".
+	if requestNew.URL.Scheme == "" {
+		requestNew.URL.Scheme = req.URL.Scheme
+	}
+	if requestNew.URL.Host == "" {
+		requestNew.URL.Host = req.URL.Host
+	}
 	req.URL = requestNew.URL
 
 	return nil
@@ -544,6 +571,9 @@ func (p *Proxy) skipMITM(req *http.Request) bool {
 }
 
 func (p *Proxy) Stop() {
+	if p.dnsServer != nil {
+		p.dnsServer.Close()
+	}
 	p.logger.Close()
 }
 
@@ -579,7 +609,10 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return p.Dialer.Dial(ctx, network, addr)
 		},
-		ForceAttemptHTTP2:   true,
+		ForceAttemptHTTP2: true,
+		// Pass bodies through as the server sent them; do not add
+		// Accept-Encoding for clients that did not send it.
+		DisableCompression:  true,
 		MaxIdleConnsPerHost: -1,
 		MaxIdleConns:        0,
 		MaxConnsPerHost:     0,
@@ -753,4 +786,21 @@ func getProxifyServerMux() (*http.ServeMux, error) {
 		}
 	})
 	return mux, nil
+}
+
+// evalFilterDSL evaluates a filter expression to a bool. An expression that
+// fails, or that does not produce a bool (for example len(body)), does not
+// match; it must never take the proxy down.
+func evalFilterDSL(kind, expr string, m map[string]interface{}) bool {
+	v, err := dsl.EvalExpr(expr, m)
+	if err != nil {
+		gologger.Warning().Msgf("Could not evaluate %s dsl: %s\n", kind, err)
+		return false
+	}
+	matched, ok := v.(bool)
+	if !ok {
+		gologger.Warning().Msgf("The %s dsl %q returned %T, expected a boolean\n", kind, expr, v)
+		return false
+	}
+	return matched
 }

@@ -62,7 +62,7 @@ type Logger struct {
 	pending    sync.WaitGroup
 	stop       chan struct{}
 
-	// WebSocket and gRPC streams outlive their request and may log after Close.
+	// In-flight connections and streams may log after Close.
 	closeMu sync.RWMutex
 	closed  bool
 }
@@ -192,7 +192,7 @@ func (l *Logger) LogRequest(req *http.Request, userdata types.UserData) error {
 		martianID:       requestMartianID(req),
 	}
 	if l.dedupe == nil {
-		l.asyncqueue <- transaction
+		l.enqueue(transaction)
 		return nil
 	}
 	body.queued = make(chan struct{})
@@ -230,18 +230,23 @@ func truncate(payload string) string {
 }
 
 // logMessage writes a record for one message of a stream that outlives its
-// request, so it may arrive after Close.
+// request.
 func (l *Logger) logMessage(userdata types.UserData, record *types.HTTPRequestResponseLog) {
 	if userdata.Match != nil && !*userdata.Match {
 		return
 	}
+	record.Timestamp = time.Now().Format(time.RFC3339)
+	l.enqueue(logTransaction{message: record})
+}
+
+// enqueue drops transactions that arrive after Close: the proxy keeps serving
+// in-flight connections, and the queue is closed by then.
+func (l *Logger) enqueue(t logTransaction) {
 	l.closeMu.RLock()
 	defer l.closeMu.RUnlock()
-	if l.closed {
-		return
+	if !l.closed {
+		l.asyncqueue <- t
 	}
-	record.Timestamp = time.Now().Format(time.RFC3339)
-	l.asyncqueue <- logTransaction{message: record}
 }
 
 // LogResponse and user data
@@ -263,11 +268,15 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		// An early response can arrive while the upload is still filling trailers.
 		// The worker uses the capture's final trailer copy instead.
 		martianID = requestMartianID(resp.Request)
+		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 		request := *resp.Request
 		request.Trailer = nil
-		request.Body = http.NoBody
+		// An uncaptured proxy request still has a live body owned by the transport.
+		// Only direct logger calls keep that body for the worker to read.
+		if requestBody != nil || martianID != "" || request.Body == nil {
+			request.Body = http.NoBody
+		}
 		loggedResp.Request = request.Clone(request.Context())
-		requestBody, _ = resp.Request.Context().Value(requestBodyKey{}).(*bodyCapture)
 	}
 
 	// An upgraded body is a live connection, not an HTTP message body.
@@ -285,7 +294,7 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		martianID:       martianID,
 	}
 	if l.dedupe == nil || requestBody == nil || requestBody.queued == nil {
-		l.asyncqueue <- transaction
+		l.enqueue(transaction)
 		return nil
 	}
 	if !l.startPending() {
@@ -333,6 +342,11 @@ func (l *Logger) AsyncWrite() {
 			continue
 		}
 		httpData := transaction.HTTPTransaction
+		if httpData.Request == nil || httpData.Request.URL == nil {
+			// we can't do anything without a valid request; a queued
+			// request without a URL would panic in DumpRequest
+			continue
+		}
 		if transaction.requestBody != nil {
 			body, trailer, err := transaction.requestBody.snapshot()
 			if err != nil {
@@ -368,11 +382,6 @@ func (l *Logger) AsyncWrite() {
 
 		if !dupResponse {
 			l.writeHAR(transaction, httpData)
-		}
-
-		if httpData.Request == nil {
-			// we can't do anything without request
-			continue
 		}
 
 		// we have better options to handle this
@@ -447,15 +456,16 @@ func (l *Logger) AsyncWrite() {
 		if !dupResponse && len(l.Store) > 0 {
 			// write request first
 			outputData := httpData
-			// outputData.Data = reqDump
+			outputData.Data = reqDump
 			outputData.RawData = reqDump
 			outputData.Userdata.HasResponse = false
 			l.storeWriter(outputData)
 
 			// write response if available
 			if respChain != nil {
-				// outputData.Data = respChain.FullResponse().Bytes()
-				outputData.RawData = respChain.FullResponse().Bytes()
+				respBytes := respChain.FullResponse().Bytes()
+				outputData.Data = respBytes
+				outputData.RawData = respBytes
 				outputData.Userdata.HasResponse = true
 				l.storeWriter(outputData)
 			}
@@ -497,11 +507,13 @@ func (l *Logger) debugLogRequest(reqdump []byte, req *http.Request) {
 	}
 
 	contentType := req.Header.Get("Content-Type")
-	b, _ := io.ReadAll(req.Body)
-	req.Body = io.NopCloser(bytes.NewReader(b))
+	if req.Body != nil {
+		b, _ := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(b))
 
-	if isASCIICheckRequired(contentType) && !govalidator.IsPrintableASCII(string(b)) {
-		reqdump, _ = httputil.DumpRequest(req, false)
+		if isASCIICheckRequired(contentType) && !govalidator.IsPrintableASCII(string(b)) {
+			reqdump, _ = httputil.DumpRequest(req, false)
+		}
 	}
 
 	gologger.Silent().Msgf("%s", string(reqdump))
@@ -570,12 +582,13 @@ func (l *Logger) storeWriter(outputdata types.HTTPTransaction) {
 }
 
 // safeFileName makes a Host header value safe to use in a file name. The
-// value comes from the client, so every byte outside [A-Za-z0-9._:-]
-// (path separators included) becomes '_'.
+// value comes from the client, so every byte outside [A-Za-z0-9._-]
+// (path separators included) becomes '_'. That includes the port's ':',
+// which on Windows names an alternate data stream instead of the file.
 func safeFileName(host string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == ':', r == '-':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
 			return r
 		default:
 			return '_'

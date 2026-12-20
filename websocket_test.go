@@ -145,6 +145,7 @@ func TestWebSocketMessagesAreLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stop := stopProxyOnCleanup(t, p)
 	go func() { _ = p.Run() }()
 	waitListening(t, addr)
 
@@ -169,7 +170,7 @@ func TestWebSocketMessagesAreLogged(t *testing.T) {
 	}
 	_ = conn.Close()
 	time.Sleep(200 * time.Millisecond)
-	p.Stop()
+	stop()
 
 	data, err := os.ReadFile(out)
 	if err != nil {

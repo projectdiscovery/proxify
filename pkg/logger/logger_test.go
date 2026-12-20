@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/martian/v3"
+	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/file"
 	"github.com/projectdiscovery/proxify/pkg/logger/har"
+	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
 )
 
@@ -483,7 +485,37 @@ func TestStoreWriterKeepsFilesInLogFolder(t *testing.T) {
 	if len(entries) == 0 {
 		t.Fatalf("no log file in %s", logs)
 	}
-	if got, want := safeFileName("[::1]:8080"), "_::1_:8080"; got != want {
+	if got, want := safeFileName("[::1]:8080"), "___1__8080"; got != want {
 		t.Fatalf("safeFileName = %q, want %q", got, want)
+	}
+}
+
+func TestStoreWriterNamesFilesForHostsWithPort(t *testing.T) {
+	logs := t.TempDir()
+	store, err := file.New(&file.Options{OutputFolder: logs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &Logger{options: &OptionsLogger{OutputFolder: logs}, Store: []Store{store}}
+	l.storeWriter(types.HTTPTransaction{Userdata: types.UserData{Host: "127.0.0.1:8080", ID: "1fde6388dae4f50d"}, RawData: []byte("GET / HTTP/1.1\r\n")})
+	entries, err := os.ReadDir(logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "127.0.0.1_8080-1fde6388dae4f50d.txt" {
+		t.Fatalf("log folder holds %v, want 127.0.0.1_8080-1fde6388dae4f50d.txt", entries)
+	}
+}
+
+func TestLogAfterCloseIsDropped(t *testing.T) {
+	l := NewLogger(&OptionsLogger{OutputFolder: t.TempDir(), Elastic: &elastic.Options{}, Kafka: &kafka.Options{}})
+	l.Close()
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	if err := l.LogRequest(req, types.UserData{}); err != nil {
+		t.Fatal(err)
+	}
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}
+	if err := l.LogResponse(resp, types.UserData{}); err != nil {
+		t.Fatal(err)
 	}
 }
