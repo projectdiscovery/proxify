@@ -89,3 +89,14 @@ func TestFilterTestProxyStopsLoggerOnCleanup(t *testing.T) {
 		p = newFilterTestProxy(t, &Options{})
 	})
 }
+
+func TestMatchRequestDSLRejectsNonBoolResult(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	matched, err := MatchRequestDSL(req, []string{"len(body)"})
+	if err == nil || !strings.Contains(err.Error(), "expected a boolean") {
+		t.Fatalf("err = %v, want a non-boolean result error", err)
+	}
+	if matched {
+		t.Fatal("a non-boolean result matched")
+	}
+}

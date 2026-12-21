@@ -459,7 +459,11 @@ func MatchRequestDSL(req *http.Request, exprs []string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if matched, _ := v.(bool); !matched {
+		matched, ok := v.(bool)
+		if !ok {
+			return false, fmt.Errorf("%q returned %T, expected a boolean", expr, v)
+		}
+		if !matched {
 			return false, nil
 		}
 	}
