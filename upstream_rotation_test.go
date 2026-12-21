@@ -134,3 +134,74 @@ func TestUpstreamSOCKS5ProxyHonorsRequestsNumber(t *testing.T) {
 	})
 	dialThroughUpstream(t, p, &order, &mu)
 }
+
+// An HTTP/2 target multiplexes requests over one connection, so -c has to
+// count requests rather than dials.
+func TestUpstreamRotationCountsHTTP2Requests(t *testing.T) {
+	var mu sync.Mutex
+	upstreamOf := map[string]int{} // tunnel source address -> upstream index
+	var order []int
+
+	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		order = append(order, upstreamOf[r.RemoteAddr])
+		mu.Unlock()
+		if r.ProtoMajor != 2 {
+			t.Errorf("request reached the target over %s, want HTTP/2", r.Proto)
+		}
+	}))
+	target.EnableHTTP2 = true
+	target.StartTLS()
+	defer target.Close()
+
+	var proxies []string
+	for i := 0; i < 2; i++ {
+		i := i
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			out, err := net.Dial("tcp", r.Host)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			upstreamOf[out.LocalAddr().String()] = i
+			mu.Unlock()
+			in, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+			_ = rw.Flush()
+			go func() { _, _ = io.Copy(out, in); _ = out.Close() }()
+			_, _ = io.Copy(in, out)
+			_ = in.Close()
+		}))
+		defer server.Close()
+		proxies = append(proxies, server.URL)
+	}
+
+	p := newUpstreamRotationProxy(t, &Options{
+		UpstreamHTTPProxies:         proxies,
+		UpstreamProxyRequestsNumber: 3,
+	})
+	rt, err := p.getRoundTripper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		req, _ := http.NewRequest(http.MethodGet, target.URL, nil)
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("request %d failed: %v", i, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []int{0, 0, 0, 1, 1, 1}; !reflect.DeepEqual(order, want) {
+		t.Errorf("requests went through upstream proxies %v, want %v", order, want)
+	}
+}
