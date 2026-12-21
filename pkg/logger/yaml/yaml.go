@@ -47,20 +47,31 @@ func (y *YamlMultiDocWriter) Write(data *types.HTTPRequestResponseLog) error {
 	return err
 }
 
-// numberLikeQuoter quotes plain scalars that start like a number, a date or a
-// time: go-yaml leaves values such as 08, 02138 or 12:30:00 plain, and YAML
-// readers then load them as numbers.
+// numberLikeQuoter quotes plain scalars that would not parse back as the same
+// string: values that start like a number, a date, a time or a YAML mapping
+// key, and values with control characters. Nodes that are already quoted keep
+// their quote style and escapes.
 type numberLikeQuoter struct{}
 
 func (q numberLikeQuoter) Visit(node ast.Node) ast.Visitor {
 	s, ok := node.(*ast.StringNode)
-	// The encoder keeps the printed form in Value, so a value it already
-	// quoted starts with a quote and is left alone.
-	if ok && s.Value != "" && !strings.ContainsAny(s.Value, "\n\r") &&
-		strings.ContainsRune("0123456789+-.", rune(s.Value[0])) {
-		s.Value = "'" + strings.ReplaceAll(s.Value, "'", "''") + "'"
-		s.Token = token.New(s.Value, s.Value, s.Token.Position)
+	if !ok || s.Value == "" || strings.ContainsAny(s.Value, "\n\r") {
+		return q
 	}
+	switch s.Token.Type {
+	case token.SingleQuoteType, token.DoubleQuoteType:
+		return q
+	}
+	if strings.IndexFunc(s.Value, func(r rune) bool {
+		return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
+	}) >= 0 {
+		s.Token = token.DoubleQuote(s.Value, s.Value, s.Token.Position)
+		return q
+	}
+	if !strings.ContainsRune("0123456789+-.?", rune(s.Value[0])) {
+		return q
+	}
+	s.Token = token.SingleQuote(s.Value, s.Value, s.Token.Position)
 	return q
 }
 
