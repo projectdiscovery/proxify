@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -134,7 +133,7 @@ func TestUpstreamRoundRobinDialerClampsRequestsNumber(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			httpTransport := actual.(*httpProxyRoundRobinDialer).transport
+			httpTransport := actual.robin
 			for i, want := range test.want {
 				if got := httpTransport.Next(); got != want {
 					t.Fatalf("http request %d: got %q, want %q", i+1, got, want)
@@ -145,46 +144,12 @@ func TestUpstreamRoundRobinDialerClampsRequestsNumber(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			socksTransport := socksActual.(*socks5ProxyRoundRobinDialer).robin
+			socksTransport := socksActual.robin
 			for i, want := range test.want {
 				want = strings.Replace(want, "http://", "socks5://", 1)
 				if got := socksTransport.Next(); got != want {
 					t.Fatalf("socks5 request %d: got %q, want %q", i+1, got, want)
 				}
-			}
-		})
-	}
-}
-
-func TestToStringSlice(t *testing.T) {
-	tests := []struct {
-		name     string
-		urls     []*url.URL
-		expected []string
-	}{
-		{
-			name:     "single",
-			urls:     []*url.URL{{Scheme: "http", Host: "localhost:8080"}},
-			expected: []string{"http://localhost:8080"},
-		},
-		{
-			name: "multiple",
-			urls: []*url.URL{
-				{Scheme: "http", Host: "localhost:8080"},
-				{Scheme: "socks5", User: url.UserPassword("user", "pass"), Host: "localhost:8081"},
-			},
-			expected: []string{"http://localhost:8080", "socks5://user:pass@localhost:8081"},
-		},
-		{
-			name:     "empty",
-			urls:     []*url.URL{},
-			expected: []string{},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if actual := toStringSlice(test.urls); !reflect.DeepEqual(actual, test.expected) {
-				t.Errorf("toStringSlice() actual = %v, expected = %v", actual, test.expected)
 			}
 		})
 	}

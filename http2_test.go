@@ -199,10 +199,10 @@ func TestRoundTripperSendsHopByHopHeadersOverHTTP1(t *testing.T) {
 	proxies := map[string]*Proxy{
 		"direct": {options: &Options{}, Dialer: newTestDialer(t, nil)},
 		"upstream http proxy": {options: &Options{}, Dialer: newTestDialer(t, func(o *fastdialer.Options) {
-			o.ProxyDialer = &httpProxyDialer
+			o.ProxyDialer = httpProxyDialer.proxyDialer()
 		})},
 		"upstream socks5 proxy": {options: &Options{}, Dialer: newTestDialer(t, func(o *fastdialer.Options) {
-			o.ProxyDialer = &socksDialer
+			o.ProxyDialer = socksDialer.proxyDialer()
 		})},
 	}
 	cases := []struct {

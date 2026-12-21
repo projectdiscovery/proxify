@@ -30,7 +30,6 @@ import (
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
 	"github.com/projectdiscovery/proxify/pkg/util"
-	rbtransport "github.com/projectdiscovery/roundrobin/transport"
 	"github.com/projectdiscovery/utils/errkit"
 	readerUtil "github.com/projectdiscovery/utils/reader"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -90,8 +89,7 @@ type Proxy struct {
 	httpProxy   *martian.Proxy
 	socks5Proxy *socks5.Server
 	dnsServer   *localdns.Server
-	rbHTTP      *rbtransport.RoundTransport
-	rbSOCKS5    *rbtransport.RoundTransport
+	upstreams   *roundRobinDialer
 	proxifyMux  *http.ServeMux // serve banner page and static files
 	listenAddr  string
 	auth        *credentials
@@ -172,20 +170,21 @@ func NewProxy(options *Options) (*Proxy, error) {
 		fastdialerOptions.BaseResolvers = []string{net.JoinHostPort(host, port)}
 	}
 
+	var upstreams *roundRobinDialer
 	if len(options.UpstreamHTTPProxies) > 0 {
-		proxyDialer, err := newHTTPProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamHTTPProxies)
+		upstreams, err = newHTTPProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamHTTPProxies)
 		if err != nil {
 			return nil, err
 		}
-		fastdialerOptions.ProxyDialer = &proxyDialer
 	}
-
 	if len(options.UpstreamSOCKS5Proxies) > 0 {
-		dialer, err := newSOCKS5ProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamSOCKS5Proxies)
+		upstreams, err = newSOCKS5ProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamSOCKS5Proxies)
 		if err != nil {
 			return nil, err
 		}
-		fastdialerOptions.ProxyDialer = &dialer
+	}
+	if upstreams != nil {
+		fastdialerOptions.ProxyDialer = upstreams.proxyDialer()
 	}
 
 	dialer, err := fastdialer.NewDialer(fastdialerOptions)
@@ -193,19 +192,6 @@ func NewProxy(options *Options) (*Proxy, error) {
 		return nil, err
 	}
 
-	var rbHTTP, rbSOCKS5 *rbtransport.RoundTransport
-	if len(options.UpstreamHTTPProxies) > 0 {
-		rbHTTP, err = rbtransport.NewWithOptions(options.UpstreamProxyRequestsNumber, options.UpstreamHTTPProxies...)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(options.UpstreamSOCKS5Proxies) > 0 {
-		rbSOCKS5, err = rbtransport.NewWithOptions(options.UpstreamProxyRequestsNumber, options.UpstreamSOCKS5Proxies...)
-		if err != nil {
-			return nil, err
-		}
-	}
 	pMux, err := getProxifyServerMux()
 	if err != nil {
 		return nil, err
@@ -221,8 +207,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		options:    options,
 		Dialer:     dialer,
 		dnsServer:  tDNS,
-		rbHTTP:     rbHTTP,
-		rbSOCKS5:   rbSOCKS5,
+		upstreams:  upstreams,
 		proxifyMux: pMux,
 		auth:       auth,
 	}
@@ -646,7 +631,43 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	h1.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	// Clone has already advertised h2 via ALPN in the copied TLS config
 	h1.TLSClientConfig.NextProtos = nil
-	return &hopByHopRoundTripper{h2: roundtrip, h1: h1}, nil
+	rt := &hopByHopRoundTripper{h2: roundtrip, h1: h1}
+	if p.upstreams == nil {
+		return rt, nil
+	}
+	// An HTTP/2 connection carries many requests, so the upstream proxy is
+	// picked per request, and each one gets its own connection pool.
+	perUpstream := make(map[string]*hopByHopRoundTripper, len(p.upstreams.names))
+	for _, name := range p.upstreams.names {
+		perUpstream[name] = &hopByHopRoundTripper{h2: pinUpstream(roundtrip, name), h1: pinUpstream(h1, name)}
+	}
+	return &upstreamRoundTripper{next: p.upstreams.next, transports: perUpstream}, nil
+}
+
+// pinUpstream returns a copy of t whose connections all go through the named
+// upstream proxy.
+func pinUpstream(t *http.Transport, name string) *http.Transport {
+	pinned := t.Clone()
+	if dial := t.DialContext; dial != nil {
+		pinned.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dial(withUpstream(ctx, name), network, addr)
+		}
+	}
+	if dialTLS := t.DialTLSContext; dialTLS != nil {
+		pinned.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialTLS(withUpstream(ctx, name), network, addr)
+		}
+	}
+	return pinned
+}
+
+type upstreamRoundTripper struct {
+	next       func() string
+	transports map[string]*hopByHopRoundTripper
+}
+
+func (rt *upstreamRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return rt.transports[rt.next()].RoundTrip(req)
 }
 
 type hopByHopRoundTripper struct {
