@@ -41,6 +41,7 @@ func TestTransparentMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(p.Stop)
 	go func() { _ = p.Run() }()
 	waitListening(t, addr)
 
