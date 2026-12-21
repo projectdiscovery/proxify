@@ -48,6 +48,7 @@ type Options struct {
 	DumpResponse                bool
 	OutputJsonl                 bool
 	MaxSize                     int
+	Dedupe                      bool
 	Verbosity                   types.Verbosity
 	CertCacheSize               int
 	Directory                   string
@@ -124,6 +125,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		DumpRequest:  options.DumpRequest,
 		DumpResponse: options.DumpResponse,
 		MaxSize:      options.MaxSize,
+		Dedupe:       options.Dedupe,
 		Elastic:      options.Elastic,
 		Kafka:        options.Kafka,
 	})

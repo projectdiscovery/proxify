@@ -103,6 +103,7 @@ PROXY:
 
 EXPORT:
    -max-size int  Max export data size (request/responses will be truncated) (default 9223372036854775807)
+   -dedupe        skip requests with the same method, url and body as one already logged
 
 CONFIGURATION:
    -config string              path to the proxify configuration file
