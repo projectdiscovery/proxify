@@ -157,10 +157,6 @@ func ParseOptions() (*Options, error) {
 		readFlagsConfig(flagSet, options.ConfigDir)
 	}
 
-	if err := options.validate(); err != nil {
-		return nil, err
-	}
-
 	if cfgFile != "" {
 		if !fileutil.FileExists(cfgFile) {
 			gologger.Fatal().Msgf("given config file '%s' does not exist", cfgFile)
@@ -169,6 +165,10 @@ func ParseOptions() (*Options, error) {
 		if err := flagSet.MergeConfigFile(cfgFile); err != nil {
 			gologger.Fatal().Msgf("Could not read config: %s\n", err)
 		}
+	}
+
+	if err := options.validate(); err != nil {
+		return nil, err
 	}
 
 	if err := options.createLoggerConfigIfNotExists(); err != nil {
