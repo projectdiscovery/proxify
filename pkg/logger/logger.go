@@ -61,6 +61,8 @@ type Logger struct {
 	writeDone  chan struct{}
 	pending    sync.WaitGroup
 	stop       chan struct{}
+	pendingMu  sync.Mutex
+	pendingReq map[*bodyCapture]*requestState
 
 	// In-flight connections and streams may log after Close.
 	closeMu sync.RWMutex
@@ -145,6 +147,15 @@ type logTransaction struct {
 
 type requestBodyKey struct{}
 
+type requestState struct {
+	body        *bodyCapture
+	transaction logTransaction
+	once        sync.Once
+	mu          sync.Mutex
+	queued      bool
+	responses   []logTransaction
+}
+
 func requestMartianID(req *http.Request) string {
 	if req == nil {
 		return ""
@@ -166,9 +177,44 @@ func (l *Logger) startPending() bool {
 	return true
 }
 
-func (l *Logger) sendTransaction(transaction logTransaction) {
-	// Close waits for pending goroutines before closing asyncqueue, so every
-	// transaction started before Close is still written.
+func (l *Logger) flushRequest(state *requestState) {
+	state.once.Do(func() {
+		l.asyncqueue <- state.transaction
+		state.mu.Lock()
+		for _, response := range state.responses {
+			l.asyncqueue <- response
+		}
+		state.responses = nil
+		state.queued = true
+		close(state.body.queued)
+		state.mu.Unlock()
+
+		l.pendingMu.Lock()
+		if l.pendingReq[state.body] == state {
+			delete(l.pendingReq, state.body)
+		}
+		l.pendingMu.Unlock()
+	})
+}
+
+func (l *Logger) queueRequestResponse(body *bodyCapture, transaction logTransaction) {
+	if !l.startPending() {
+		return
+	}
+	defer l.pending.Done()
+
+	state := body.request
+	if state == nil {
+		l.asyncqueue <- transaction
+		return
+	}
+	state.mu.Lock()
+	if !state.queued {
+		state.responses = append(state.responses, transaction)
+		state.mu.Unlock()
+		return
+	}
+	state.mu.Unlock()
 	l.asyncqueue <- transaction
 }
 
@@ -196,16 +242,22 @@ func (l *Logger) LogRequest(req *http.Request, userdata types.UserData) error {
 		return nil
 	}
 	body.queued = make(chan struct{})
-	if !l.startPending() {
+	l.closeMu.RLock()
+	if l.closed {
+		l.closeMu.RUnlock()
 		close(body.queued)
 		return nil
 	}
-	go func() {
-		defer l.pending.Done()
-		body.digestUntil(l.stop)
-		l.sendTransaction(transaction)
-		close(body.queued)
-	}()
+	state := &requestState{body: body, transaction: transaction}
+	body.request = state
+	l.pendingMu.Lock()
+	if l.pendingReq == nil {
+		l.pendingReq = make(map[*bodyCapture]*requestState)
+	}
+	l.pendingReq[body] = state
+	l.pendingMu.Unlock()
+	l.closeMu.RUnlock()
+	body.setHashDone(func() { l.flushRequest(state) })
 
 	return nil
 }
@@ -297,14 +349,7 @@ func (l *Logger) LogResponse(resp *http.Response, userdata types.UserData) error
 		l.enqueue(transaction)
 		return nil
 	}
-	if !l.startPending() {
-		return nil
-	}
-	go func() {
-		defer l.pending.Done()
-		<-requestBody.queued
-		l.sendTransaction(transaction)
-	}()
+	l.queueRequestResponse(requestBody, transaction)
 
 	return nil
 }
@@ -416,39 +461,21 @@ func (l *Logger) AsyncWrite() {
 		// first write to structured writer
 		if l.sWriter != nil {
 			filtered := httpData.Userdata.Match != nil && !*httpData.Userdata.Match
-			if !filtered && (l.dedupe == nil || httpData.Response == nil || !l.dedupe.skipWriter(httpData.Request)) {
-				func() {
-					sData := &types.HTTPRequestResponseLog{
-						Timestamp: time.Now().Format(time.RFC3339),
-						URL:       httpData.Request.URL.String(),
-					}
-
-					defer func() {
-						if sData.Response != nil {
-							// write to structured writer with whatever data we have
-							err := l.sWriter.Write(sData)
-							if err != nil {
-								gologger.Warning().Msgf("Error while logging: %s", err)
-							}
+			if httpData.Response != nil {
+				if l.dedupe == nil {
+					if !filtered {
+						if record := buildStructuredRecord(httpData, respChain); record != nil {
+							l.writeStructuredRecord(record)
 						}
-					}()
-
-					sRequest, err := types.NewHttpRequestData(httpData.Request)
-					if err != nil {
-						gologger.Warning().Msgf("Error while creating request: %s", err)
-						return
 					}
-
-					sData.Request = sRequest
-					if respChain != nil {
-						sResponse, err := types.NewHttpResponseData(respChain)
-						if err != nil {
-							gologger.Warning().Msgf("Error while creating response: %s", err)
-						}
-
-						sData.Response = sResponse
+				} else {
+					records := l.dedupe.writerResponse(httpData.Request, dupResponse, filtered, func() *types.HTTPRequestResponseLog {
+						return buildStructuredRecord(httpData, respChain)
+					})
+					for _, record := range records {
+						l.writeStructuredRecord(record)
 					}
-				}()
+				}
 			}
 		}
 
@@ -471,6 +498,42 @@ func (l *Logger) AsyncWrite() {
 			}
 		}
 	}
+	if l.dedupe != nil && l.sWriter != nil {
+		for _, record := range l.dedupe.flushWriter() {
+			l.writeStructuredRecord(record)
+		}
+	}
+}
+
+func buildStructuredRecord(httpData types.HTTPTransaction, respChain *pdhttpUtils.ResponseChain) *types.HTTPRequestResponseLog {
+	sData := &types.HTTPRequestResponseLog{
+		Timestamp: time.Now().Format(time.RFC3339),
+		URL:       httpData.Request.URL.String(),
+	}
+	sRequest, err := types.NewHttpRequestData(httpData.Request)
+	if err != nil {
+		gologger.Warning().Msgf("Error while creating request: %s", err)
+		return nil
+	}
+	sData.Request = sRequest
+	if respChain != nil {
+		sResponse, err := types.NewHttpResponseData(respChain)
+		if err != nil {
+			gologger.Warning().Msgf("Error while creating response: %s", err)
+		}
+		sData.Response = sResponse
+	}
+	if sData.Response == nil {
+		return nil
+	}
+	return sData
+}
+
+func (l *Logger) writeStructuredRecord(record *types.HTTPRequestResponseLog) {
+	// write to structured writer with whatever data we have
+	if err := l.sWriter.Write(record); err != nil {
+		gologger.Warning().Msgf("Error while logging: %s", err)
+	}
 }
 
 // Close logger instance
@@ -480,6 +543,17 @@ func (l *Logger) Close() {
 	l.closeMu.Unlock()
 	if l.stop != nil {
 		close(l.stop)
+	}
+	l.pending.Wait()
+	l.pendingMu.Lock()
+	states := make([]*requestState, 0, len(l.pendingReq))
+	for _, state := range l.pendingReq {
+		states = append(states, state)
+	}
+	l.pendingMu.Unlock()
+	for _, state := range states {
+		state.body.stop()
+		l.flushRequest(state)
 	}
 	l.pending.Wait()
 	close(l.asyncqueue)

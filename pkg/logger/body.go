@@ -34,7 +34,9 @@ type bodyCapture struct {
 	fullDone        chan struct{}
 	fullSum         [sha256.Size]byte
 	hashed          bool
+	hashDone        func()
 	queued          chan struct{}
+	request         *requestState
 }
 
 func captureBody(body io.ReadCloser, trailer http.Header, limit int) *bodyCapture {
@@ -82,11 +84,16 @@ func (c *bodyCapture) Read(p []byte) (int, error) {
 		}
 	}
 
+	var newlyHashed bool
 	if err != nil || c.closed {
-		c.finishHashLocked()
+		newlyHashed = c.finishHashLocked()
 	}
+	done := c.hashDone
 
 	c.mu.Unlock()
+	if newlyHashed && done != nil {
+		done()
+	}
 
 	return n, err
 }
@@ -97,22 +104,52 @@ func (c *bodyCapture) Close() error {
 
 	c.mu.Lock()
 	c.closed = true
+	var newlyHashed bool
 	if c.activeReads == 0 {
 		c.finish(nil)
-		c.finishHashLocked()
+		newlyHashed = c.finishHashLocked()
 	}
+	done := c.hashDone
 	c.mu.Unlock()
+	if newlyHashed && done != nil {
+		done()
+	}
 
 	return err
 }
 
-func (c *bodyCapture) finishHashLocked() {
+func (c *bodyCapture) finishHashLocked() bool {
 	if c.hash == nil || c.hashed {
-		return
+		return false
 	}
 	c.hashed = true
 	c.hash.Sum(c.fullSum[:0])
 	close(c.fullDone)
+	return true
+}
+
+func (c *bodyCapture) setHashDone(fn func()) {
+	c.mu.Lock()
+	if c.hashed {
+		c.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	c.hashDone = fn
+	c.mu.Unlock()
+}
+
+func (c *bodyCapture) stop() {
+	c.mu.Lock()
+	c.finish(nil)
+	newlyHashed := c.finishHashLocked()
+	done := c.hashDone
+	c.mu.Unlock()
+	if newlyHashed && done != nil {
+		done()
+	}
 }
 
 func (c *bodyCapture) digestUntil(stop <-chan struct{}) [sha256.Size]byte {
@@ -125,9 +162,7 @@ func (c *bodyCapture) digestUntil(stop <-chan struct{}) [sha256.Size]byte {
 		select {
 		case <-c.fullDone:
 		case <-stop:
-			c.mu.Lock()
-			c.finishHashLocked()
-			c.mu.Unlock()
+			c.stop()
 		}
 	}
 

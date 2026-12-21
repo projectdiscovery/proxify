@@ -20,6 +20,7 @@ import (
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
+	"github.com/projectdiscovery/proxify/pkg/util"
 )
 
 func startExchange(t *testing.T, l *Logger, method, url, body string) (*http.Request, func()) {
@@ -222,7 +223,10 @@ func TestDedupeStateBounded(t *testing.T) {
 	writer := newDedupe()
 	for i := 0; i < maxDedupeEntries+10; i++ {
 		req := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: fmt.Sprintf("/w/%d", i)}, Body: http.NoBody}
-		if writer.skipWriter(req) {
+		records := writer.writerResponse(req, false, false, func() *types.HTTPRequestResponseLog {
+			return &types.HTTPRequestResponseLog{Response: &types.HTTPResponse{}}
+		})
+		if len(records) != 1 {
 			t.Fatalf("unexpected writer duplicate at %d", i)
 		}
 	}
@@ -475,4 +479,192 @@ func TestDedupeConcurrentFilteredExchangeLogged(t *testing.T) {
 	if records[0].Response == nil || records[0].Response.Body != "ok" {
 		t.Fatalf("logged response = %+v, want matching response", records[0].Response)
 	}
+}
+
+func TestDedupeOutOfOrderDuplicateResponse(t *testing.T) {
+	l, out := newDedupeLogger(t)
+	store := &captureStore{}
+	l.Store = append(l.Store, store)
+	reqA, removeA := startExchange(t, l, http.MethodGet, "http://example.test/a", "")
+	defer removeA()
+	reqB, removeB := startExchange(t, l, http.MethodGet, "http://example.test/a", "")
+	defer removeB()
+	finishExchange(t, l, reqB, http.StatusOK, "second", nil)
+	finishExchange(t, l, reqA, http.StatusOK, "first", nil)
+	l.Close()
+
+	records := readLoggedRecords(t, out)
+	if len(records) != 1 {
+		t.Fatalf("logged %d exchanges, want 1", len(records))
+	}
+	if records[0].Response == nil || records[0].Response.Body != "first" {
+		t.Fatalf("structured response = %+v, want first response", records[0].Response)
+	}
+	var stored string
+	for _, data := range store.all() {
+		if data.Userdata.HasResponse {
+			stored = data.DataString
+		}
+	}
+	if !strings.Contains(stored, "first") || strings.Contains(stored, "second") {
+		t.Fatalf("stored response = %q, want first response", stored)
+	}
+}
+
+func TestDedupeOutOfOrderFilteredResponse(t *testing.T) {
+	l, out := newDedupeLogger(t)
+	miss := false
+	hit := true
+	reqA, removeA := startExchange(t, l, http.MethodGet, "http://example.test/a", "")
+	defer removeA()
+	reqB, removeB := startExchange(t, l, http.MethodGet, "http://example.test/a", "")
+	defer removeB()
+	finishExchange(t, l, reqB, http.StatusOK, "ok", &hit)
+	finishExchange(t, l, reqA, http.StatusInternalServerError, "slow", &miss)
+	l.Close()
+
+	records := readLoggedRecords(t, out)
+	if len(records) != 1 {
+		t.Fatalf("logged %d exchanges, want 1", len(records))
+	}
+	if records[0].Response == nil || records[0].Response.Body != "ok" {
+		t.Fatalf("logged response = %+v, want matching duplicate response", records[0].Response)
+	}
+}
+
+func TestDedupeRequestBackpressure(t *testing.T) {
+	l := &Logger{
+		options:    &OptionsLogger{Verbosity: types.VerbositySilent},
+		asyncqueue: make(chan logTransaction, 1),
+		dedupe:     newDedupe(),
+		stop:       make(chan struct{}),
+	}
+	reqA := httptest.NewRequest(http.MethodPost, "http://example.test/a", strings.NewReader("a"))
+	if err := l.LogRequest(reqA, types.UserData{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(reqA.Body); err != nil {
+		t.Fatal(err)
+	}
+	reqB := httptest.NewRequest(http.MethodPost, "http://example.test/b", strings.NewReader("b"))
+	if err := l.LogRequest(reqB, types.UserData{}); err != nil {
+		t.Fatal(err)
+	}
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(reqB.Body)
+		readDone <- err
+	}()
+
+	completedEarly := false
+	select {
+	case err := <-readDone:
+		completedEarly = true
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	<-l.asyncqueue
+	if !completedEarly {
+		select {
+		case err := <-readDone:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("second request stayed blocked after queue drained")
+		}
+	}
+	select {
+	case <-l.asyncqueue:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second request never reached the queue")
+	}
+	l.Close()
+	if completedEarly {
+		t.Fatal("second request body read completed without backpressure")
+	}
+}
+
+func TestDedupeCloseStopsOpenUpload(t *testing.T) {
+	previous := bodyCaptureWait
+	bodyCaptureWait = time.Second
+	defer func() { bodyCaptureWait = previous }()
+
+	l, out := newDedupeLogger(t)
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/upload", reader)
+	_, remove, err := martian.TestContext(req, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remove()
+	if err := l.LogRequest(req, types.UserData{}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = req.Body.Close() }()
+
+	prefix := []byte("partial")
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := writer.Write(prefix)
+		wrote <- err
+	}()
+	if _, err := io.ReadFull(req.Body, make([]byte, len(prefix))); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
+	}
+
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader("done")),
+		Request:    req,
+	}
+	if err := l.LogResponse(resp, types.UserData{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	l.Close()
+	if elapsed := time.Since(start); elapsed >= bodyCaptureWait/2 {
+		t.Fatalf("Close waited %s for the open upload", elapsed)
+	}
+	records := readLoggedRecords(t, out)
+	if len(records) != 1 || records[0].Response == nil || records[0].Response.Body != "done" {
+		t.Fatalf("logged records = %+v, want the response logged once", records)
+	}
+}
+
+func TestDedupeEmptyBodyAfterRequestDSL(t *testing.T) {
+	req := httptest.NewRequest(http.MethodConnect, "http://example.test:443", nil)
+	req.Body = http.NoBody
+	if _, err := util.HTTPRequestToMap(req); err != nil {
+		t.Fatal(err)
+	}
+	l := &Logger{
+		asyncqueue: make(chan logTransaction, 1),
+		dedupe:     newDedupe(),
+		stop:       make(chan struct{}),
+	}
+	if err := l.LogRequest(req, types.UserData{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-l.asyncqueue:
+	case <-time.After(time.Second):
+		t.Fatal("request with an empty body was not queued promptly")
+	}
+	l.Close()
 }
