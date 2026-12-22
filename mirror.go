@@ -108,9 +108,15 @@ func fingerprintKey(spec *utls.ClientHelloSpec) (string, error) {
 	exts := make([]string, 0, len(spec.Extensions))
 	for _, ext := range spec.Extensions {
 		var v any = ext
-		if ech, ok := ext.(*utls.GREASEEncryptedClientHelloExtension); ok {
+		switch e := ext.(type) {
+		case *utls.GREASEEncryptedClientHelloExtension:
 			// The GREASE payload length is drawn per connection too.
-			v = ech.CandidateCipherSuites
+			v = e.CandidateCipherSuites
+		case *utls.UtlsPaddingExtension, *utls.FakePreSharedKeyExtension:
+			// The padding holds a func, which JSON cannot encode, and its
+			// length follows the hello's; a resumed hello's tickets differ
+			// on every connection. Their presence is what identifies them.
+			v = nil
 		}
 		b, err := json.Marshal(v)
 		if err != nil {

@@ -55,6 +55,40 @@ func TestFingerprintKeyIgnoresShuffledExtensions(t *testing.T) {
 	}
 }
 
+// Safari and older Chrome send the padding extension, whose parsed form holds
+// a func that JSON cannot encode.
+func TestFingerprintKeyHandlesPadding(t *testing.T) {
+	chrome := helloKey(t, utls.HelloChrome_Auto)
+	for _, id := range []utls.ClientHelloID{utls.HelloSafari_16_0, utls.HelloIOS_14, utls.HelloChrome_83} {
+		if helloKey(t, id) == chrome {
+			t.Errorf("%s got the same key as %s", id.Str(), utls.HelloChrome_Auto.Str())
+		}
+	}
+}
+
+// A resumed hello carries the client's session tickets, which change on every
+// connection, so they must not split one client across pools.
+func TestFingerprintKeyIgnoresResumptionTickets(t *testing.T) {
+	keyWith := func(ticket string) string {
+		spec, err := mirrorSpec(helloRecord(t, utls.HelloChrome_Auto))
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.Extensions = append(spec.Extensions, &utls.FakePreSharedKeyExtension{
+			Identities: []utls.PskIdentity{{Label: []byte(ticket), ObfuscatedTicketAge: uint32(len(ticket))}},
+			Binders:    [][]byte{[]byte(ticket)},
+		})
+		key, err := fingerprintKey(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	if keyWith("first ticket") != keyWith("second, longer ticket") {
+		t.Error("two resumed hellos from one client got different keys")
+	}
+}
+
 // firefoxHello dials conn with a Firefox ClientHello that offers only
 // http/1.1, so the test can speak HTTP/1.1 over it.
 func firefoxHello(t *testing.T, conn net.Conn, serverName string) *utls.UConn {
