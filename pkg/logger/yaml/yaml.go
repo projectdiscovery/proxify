@@ -3,6 +3,7 @@ package yaml
 import (
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -25,7 +26,7 @@ func NewYamlMultiDocWriter(filePath string) (*YamlMultiDocWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	enc := yaml.NewEncoder(file, yaml.UseLiteralStyleIfMultiline(true), yaml.UseSingleQuote(true))
+	enc := yaml.NewEncoder(file, yaml.UseLiteralStyleIfMultiline(true))
 	return &YamlMultiDocWriter{f: file, enc: enc}, nil
 }
 
@@ -55,16 +56,31 @@ type numberLikeQuoter struct{}
 
 func (q numberLikeQuoter) Visit(node ast.Node) ast.Visitor {
 	s, ok := node.(*ast.StringNode)
-	if !ok || s.Value == "" || strings.ContainsAny(s.Value, "\n\r") {
+	if !ok || s.Value == "" {
 		return q
 	}
 	switch s.Token.Type {
 	case token.SingleQuoteType, token.DoubleQuoteType:
 		return q
 	}
-	if strings.IndexFunc(s.Value, func(r rune) bool {
-		return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
-	}) >= 0 {
+	if s.Token.Type == token.StringType && len(s.Value) >= 2 && s.Value[0] == '"' && s.Value[len(s.Value)-1] == '"' {
+		if raw, err := strconv.Unquote(s.Value); err == nil {
+			s.Value = raw
+			if !hasControlCharacter(raw) {
+				s.Token = token.SingleQuote(raw, raw, s.Token.Position)
+				return q
+			}
+			s.Token = token.DoubleQuote(raw, raw, s.Token.Position)
+			return q
+		}
+	}
+	if strings.ContainsAny(s.Value, "\n\r") {
+		if hasBlockControlCharacter(s.Value) {
+			s.Token = token.DoubleQuote(s.Value, s.Value, s.Token.Position)
+		}
+		return q
+	}
+	if hasControlCharacter(s.Value) {
 		s.Token = token.DoubleQuote(s.Value, s.Value, s.Token.Position)
 		return q
 	}
@@ -73,6 +89,18 @@ func (q numberLikeQuoter) Visit(node ast.Node) ast.Visitor {
 	}
 	s.Token = token.SingleQuote(s.Value, s.Value, s.Token.Position)
 	return q
+}
+
+func hasControlCharacter(v string) bool {
+	return strings.IndexFunc(v, func(r rune) bool {
+		return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
+	}) >= 0
+}
+
+func hasBlockControlCharacter(v string) bool {
+	return strings.IndexFunc(v, func(r rune) bool {
+		return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f || (r >= 0x80 && r <= 0x9f)
+	}) >= 0
 }
 
 // Close closes the file writer.

@@ -154,6 +154,48 @@ func TestWritePreservesDecodedControlCharacters(t *testing.T) {
 	}
 }
 
+func TestWritePreservesControlCharactersInQuotedAndMultilineValues(t *testing.T) {
+	cases := []string{
+		"a#b\tc",
+		"a#b\\tc",
+		"a#\v",
+		"1: \v",
+		"x\n\v",
+		"1\n\v",
+		"a\r\nb\x00",
+		"a\u0085b\nc",
+		"plain\nline1\nline2",
+	}
+	for _, want := range cases {
+		path := filepath.Join(t.TempDir(), "log.yaml")
+		w, err := NewYamlMultiDocWriter(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Write(&types.HTTPRequestResponseLog{
+			URL:      "http://example.com",
+			Response: &types.HTTPResponse{Header: map[string]string{"x": want}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		out, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got types.HTTPRequestResponseLog
+		if err := yamlv3.Unmarshal(out, &got); err != nil {
+			t.Errorf("value %q: yaml.v3 failed to parse output: %s\n%s", want, err, out)
+			continue
+		}
+		if got.Response == nil || got.Response.Header["x"] != want {
+			t.Errorf("value %q: got %q\n%s", want, got.Response.Header["x"], out)
+		}
+	}
+}
+
 func TestWriteSeparatesDocuments(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log.yaml")
 	w, err := NewYamlMultiDocWriter(path)
