@@ -269,15 +269,12 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 		return p.options.OnRequestCallback(req, ctx)
 	}
 
-	boolSlice := []bool{}
-	for _, expr := range p.options.RequestDSL {
-		m, _ := util.HTTPRequestToMap(req)
-		boolSlice = append(boolSlice, evalFilterDSL("request", expr, m))
-	}
-	// evaluate bool array to get match status
-	if len(boolSlice) > 0 {
-		tmp := util.EvalBoolSlice(boolSlice)
-		userData.Match = &tmp
+	if len(p.options.RequestDSL) > 0 {
+		matched, err := MatchRequestDSL(req, p.options.RequestDSL)
+		if err != nil {
+			gologger.Warning().Msgf("Could not evaluate request dsl: %s\n", err)
+		}
+		userData.Match = &matched
 	}
 
 	ctx.Set("user-data", userData)
@@ -379,8 +376,14 @@ func matchClientProto(resp *http.Response) {
 	}
 }
 
-// MatchReplaceRequest strings or regex
+// MatchReplaceRequest applies the -request-match-replace-dsl rules to req.
 func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
+	return MatchReplaceRequest(req, p.options.RequestMatchReplaceDSL)
+}
+
+// MatchReplaceRequest rewrites req with match-replace DSL expressions, applied
+// in order to its dump in the "request" variable.
+func MatchReplaceRequest(req *http.Request, exprs []string) error {
 	// lazy mode - dump request
 	reqdump, err := httputil.DumpRequest(req, true)
 	if err != nil {
@@ -390,7 +393,7 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 	// lazy mode - ninja level - elaborate
 	m := make(map[string]interface{})
 	m["request"] = string(reqdump)
-	for _, expr := range p.options.RequestMatchReplaceDSL {
+	for _, expr := range exprs {
 		v, err := dsl.EvalExpr(expr, m)
 		if err != nil {
 			return err
@@ -406,7 +409,16 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 		return err
 	}
 	// closes old body to allow memory reuse
-	_ = req.Body.Close()
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+
+	// httputil.DumpRequest leaves out the Host header line when the request
+	// line is absolute, and http.ReadRequest then takes Host from the URL.
+	// Keep the request's Host when the rules did not change the URL's host.
+	if req.Host != "" && req.URL != nil && req.URL.Host != "" && requestNew.URL != nil && strings.EqualFold(req.URL.Host, requestNew.URL.Host) {
+		requestNew.Host = req.Host
+	}
 
 	// override original properties
 	req.Method = requestNew.Method
@@ -433,6 +445,28 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 	req.URL = requestNew.URL
 
 	return nil
+}
+
+// MatchRequestDSL reports whether req matches every request DSL expression.
+func MatchRequestDSL(req *http.Request, exprs []string) (bool, error) {
+	m, err := util.HTTPRequestToMap(req)
+	if err != nil {
+		return false, err
+	}
+	for _, expr := range exprs {
+		v, err := dsl.EvalExpr(expr, m)
+		if err != nil {
+			return false, err
+		}
+		matched, ok := v.(bool)
+		if !ok {
+			return false, fmt.Errorf("%q returned %T, expected a boolean", expr, v)
+		}
+		if !matched {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // MatchReplaceRequest strings or regex
