@@ -36,6 +36,11 @@ func TestNewHTTPProxyRoundRobinDialer(t *testing.T) {
 			upstreamProxies: []string{"http://:invalid"},
 			shouldThrowErr:  true,
 		},
+		{
+			name:            "no scheme",
+			upstreamProxies: []string{"localhost:7777"},
+			shouldThrowErr:  true,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -48,6 +53,16 @@ func TestNewHTTPProxyRoundRobinDialer(t *testing.T) {
 				t.Errorf("newHTTPProxyRoundRobinDialer() actual = %v, expected non-nil", actual)
 			}
 		})
+	}
+}
+
+func TestHTTPProxyDialerDefaultPort(t *testing.T) {
+	dialer, err := newHTTPProxyRoundRobinDialer(1, []string{"http://user:pass@proxy.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dialer.dialers["http://user:pass@proxy.example"].(*httpProxyDialer).proxyURL.Host; got != "proxy.example:80" {
+		t.Fatalf("proxy host = %q, want proxy.example:80", got)
 	}
 }
 

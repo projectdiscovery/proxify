@@ -155,8 +155,15 @@ func newHTTPProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) 
 		if err != nil {
 			return nil, err
 		}
-		names = append(names, proxyURL.String())
-		dialers[proxyURL.String()] = &httpProxyDialer{proxyURL: proxyURL, forward: proxy.Direct}
+		if proxyURL.Host == "" {
+			return nil, fmt.Errorf("invalid http proxy address %q", proxyAddr)
+		}
+		name := proxyURL.String()
+		if proxyURL.Port() == "" {
+			proxyURL.Host = net.JoinHostPort(proxyURL.Hostname(), "80")
+		}
+		names = append(names, name)
+		dialers[name] = &httpProxyDialer{proxyURL: proxyURL, forward: proxy.Direct}
 	}
 	return newRoundRobinDialer(requestsNumber, names, dialers)
 }
