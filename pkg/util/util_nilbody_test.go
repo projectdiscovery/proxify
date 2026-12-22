@@ -2,6 +2,7 @@ package util
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 )
 
@@ -46,5 +47,29 @@ func TestHTTPResponseToMapNilBody(t *testing.T) {
 	}
 	if got := m["status_code"]; got != http.StatusNoContent {
 		t.Fatalf("expected status_code 204, got %v", got)
+	}
+}
+
+func TestRequestResponseMapKeepNoBody(t *testing.T) {
+	req := &http.Request{
+		Method: http.MethodConnect,
+		Host:   "example.com:443",
+		URL:    &url.URL{Scheme: "http", Host: "example.com:443"},
+		Header: http.Header{},
+		Body:   http.NoBody,
+	}
+	if _, err := HTTPRequestToMap(req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Body != http.NoBody {
+		t.Fatal("HTTPRequestToMap replaced http.NoBody on the request")
+	}
+
+	resp := &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}
+	if _, err := HTTPResponseToMap(resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Body != http.NoBody {
+		t.Fatal("HTTPResponseToMap replaced http.NoBody on the response")
 	}
 }

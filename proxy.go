@@ -17,9 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
+	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/martian/v3"
 	martianlog "github.com/projectdiscovery/martian/v3/log"
@@ -30,7 +32,6 @@ import (
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
 	"github.com/projectdiscovery/proxify/pkg/types"
 	"github.com/projectdiscovery/proxify/pkg/util"
-	rbtransport "github.com/projectdiscovery/roundrobin/transport"
 	"github.com/projectdiscovery/utils/errkit"
 	readerUtil "github.com/projectdiscovery/utils/reader"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -49,6 +50,7 @@ type Options struct {
 	DumpResponse                bool
 	OutputJsonl                 bool
 	MaxSize                     int
+	Dedupe                      bool
 	Verbosity                   types.Verbosity
 	CertCacheSize               int
 	Directory                   string
@@ -76,6 +78,7 @@ type Options struct {
 	ClientCert                  string
 	ClientKey                   string
 	Reverse                     string
+	Transparent                 bool
 	Inspect                     []string
 	Auth                        string
 	UpstreamProxyRequestsNumber int
@@ -90,8 +93,7 @@ type Proxy struct {
 	httpProxy   *martian.Proxy
 	socks5Proxy *socks5.Server
 	dnsServer   *localdns.Server
-	rbHTTP      *rbtransport.RoundTransport
-	rbSOCKS5    *rbtransport.RoundTransport
+	upstreams   *roundRobinDialer
 	proxifyMux  *http.ServeMux // serve banner page and static files
 	listenAddr  string
 	auth        *credentials
@@ -126,6 +128,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		DumpRequest:  options.DumpRequest,
 		DumpResponse: options.DumpResponse,
 		MaxSize:      options.MaxSize,
+		Dedupe:       options.Dedupe,
 		Elastic:      options.Elastic,
 		Kafka:        options.Kafka,
 	})
@@ -172,20 +175,21 @@ func NewProxy(options *Options) (*Proxy, error) {
 		fastdialerOptions.BaseResolvers = []string{net.JoinHostPort(host, port)}
 	}
 
+	var upstreams *roundRobinDialer
 	if len(options.UpstreamHTTPProxies) > 0 {
-		proxyDialer, err := newHTTPProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamHTTPProxies)
+		upstreams, err = newHTTPProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamHTTPProxies)
 		if err != nil {
 			return nil, err
 		}
-		fastdialerOptions.ProxyDialer = &proxyDialer
 	}
-
 	if len(options.UpstreamSOCKS5Proxies) > 0 {
-		dialer, err := newSOCKS5ProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamSOCKS5Proxies)
+		upstreams, err = newSOCKS5ProxyRoundRobinDialer(options.UpstreamProxyRequestsNumber, options.UpstreamSOCKS5Proxies)
 		if err != nil {
 			return nil, err
 		}
-		fastdialerOptions.ProxyDialer = &dialer
+	}
+	if upstreams != nil {
+		fastdialerOptions.ProxyDialer = upstreams.proxyDialer()
 	}
 
 	dialer, err := fastdialer.NewDialer(fastdialerOptions)
@@ -193,19 +197,6 @@ func NewProxy(options *Options) (*Proxy, error) {
 		return nil, err
 	}
 
-	var rbHTTP, rbSOCKS5 *rbtransport.RoundTransport
-	if len(options.UpstreamHTTPProxies) > 0 {
-		rbHTTP, err = rbtransport.NewWithOptions(options.UpstreamProxyRequestsNumber, options.UpstreamHTTPProxies...)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(options.UpstreamSOCKS5Proxies) > 0 {
-		rbSOCKS5, err = rbtransport.NewWithOptions(options.UpstreamProxyRequestsNumber, options.UpstreamSOCKS5Proxies...)
-		if err != nil {
-			return nil, err
-		}
-	}
 	pMux, err := getProxifyServerMux()
 	if err != nil {
 		return nil, err
@@ -221,8 +212,7 @@ func NewProxy(options *Options) (*Proxy, error) {
 		options:    options,
 		Dialer:     dialer,
 		dnsServer:  tDNS,
-		rbHTTP:     rbHTTP,
-		rbSOCKS5:   rbSOCKS5,
+		upstreams:  upstreams,
 		proxifyMux: pMux,
 		auth:       auth,
 	}
@@ -535,8 +525,16 @@ func (p *Proxy) Run() error {
 		if err != nil {
 			gologger.Fatal().Msgf("failed to setup listener got %v", err)
 		}
-		if p.reverse != nil {
-			l = &sniffTLSListener{Listener: l, config: certs.GetMitMConfig().TLS()}
+		if p.reverse != nil || p.options.Transparent {
+			timeout := time.Duration(0)
+			if p.options.Transparent {
+				timeout = sniffTimeout
+			}
+			var passthrough func(net.Conn, string) bool
+			if p.options.Transparent && (len(p.options.PassThrough) > 0 || len(p.options.Inspect) > 0) {
+				passthrough = p.relayRedirectedTLS
+			}
+			l = newSniffTLSListener(l, certs.GetMitMConfig().TLS(), timeout, passthrough)
 		}
 		p.listenAddr = l.Addr().String()
 		wg.Add(1)
@@ -562,10 +560,57 @@ func (p *Proxy) Run() error {
 
 // skipMITM reports whether a CONNECT tunnel should be relayed without interception.
 func (p *Proxy) skipMITM(req *http.Request) bool {
+	return p.skipMITMHost(req.Host)
+}
+
+func (p *Proxy) skipMITMHost(hostport string) bool {
 	if len(p.options.Inspect) > 0 {
-		return !util.MatchAnyRegex(p.options.Inspect, req.Host)
+		return !util.MatchAnyRegex(p.options.Inspect, hostport)
 	}
-	return util.MatchAnyRegex(p.options.PassThrough, req.Host)
+	return util.MatchAnyRegex(p.options.PassThrough, hostport)
+}
+
+// transparentTLSPort is where redirected TLS that skips interception is sent:
+// only the SNI name of the original destination is known.
+var transparentTLSPort = "443"
+
+// relayRedirectedTLS relays a redirected TLS connection to its SNI name
+// untouched when -passthrough or -inspect says so, matching the name the way
+// a CONNECT host:port is matched.
+func (p *Proxy) relayRedirectedTLS(conn net.Conn, serverName string) bool {
+	target := net.JoinHostPort(serverName, transparentTLSPort)
+	if !p.skipMITMHost(target) {
+		return false
+	}
+	go func() {
+		defer func() { _ = conn.Close() }()
+		upstream, err := p.Dialer.Dial(context.Background(), "tcp", target)
+		if err != nil {
+			gologger.Warning().Msgf("Could not relay redirected TLS to %s: %s\n", target, err)
+			return
+		}
+		defer func() { _ = upstream.Close() }()
+		done := make(chan struct{}, 2)
+		// A side that stops sending is half-closed toward the other, which
+		// may still answer, as in a CONNECT passthrough tunnel.
+		go func() { _, _ = io.Copy(upstream, conn); closeWrite(upstream); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(conn, upstream); closeWrite(conn); done <- struct{}{} }()
+		<-done
+		<-done
+	}()
+	return true
+}
+
+// closeWrite half-closes c when it supports it, and fully closes it otherwise.
+func closeWrite(c net.Conn) {
+	if b, ok := c.(*bufferedConn); ok {
+		c = b.Conn
+	}
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+		return
+	}
+	_ = c.Close()
 }
 
 func (p *Proxy) Stop() {
@@ -626,7 +671,8 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 		}
 		roundtrip.TLSClientConfig.Certificates = []tls.Certificate{cert}
 	}
-	if p.options.TLSImpersonate != "" {
+	mirror := isMirror(p.options.TLSImpersonate)
+	if p.options.TLSImpersonate != "" && !mirror {
 		strategy, identity, err := parseImpersonate(p.options.TLSImpersonate)
 		if err != nil {
 			return nil, err
@@ -646,7 +692,51 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	h1.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	// Clone has already advertised h2 via ALPN in the copied TLS config
 	h1.TLSClientConfig.NextProtos = nil
-	return &hopByHopRoundTripper{h2: roundtrip, h1: h1}, nil
+	rt := &hopByHopRoundTripper{h2: roundtrip, h1: h1}
+	var next http.RoundTripper = rt
+	if p.upstreams != nil {
+		// An HTTP/2 connection carries many requests, so the upstream proxy is
+		// picked per request, and each one gets its own connection pool.
+		perUpstream := make(map[string]*hopByHopRoundTripper, len(p.upstreams.names))
+		for _, name := range p.upstreams.names {
+			perUpstream[name] = &hopByHopRoundTripper{h2: pinUpstream(roundtrip, name), h1: pinUpstream(h1, name)}
+		}
+		next = &upstreamRoundTripper{next: p.upstreams.next, transports: perUpstream}
+	}
+	if !mirror {
+		return next, nil
+	}
+	base := h1.Clone()
+	base.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	return newMirrorRoundTripper(base, next, func(ctx context.Context, network, addr string, config *tls.Config, identity *impersonate.Identity) (net.Conn, error) {
+		return p.Dialer.DialTLSWithConfigImpersonate(ctx, network, addr, config, impersonate.Custom, identity)
+	})
+}
+
+// pinUpstream returns a copy of t whose connections all go through the named
+// upstream proxy.
+func pinUpstream(t *http.Transport, name string) *http.Transport {
+	pinned := t.Clone()
+	if dial := t.DialContext; dial != nil {
+		pinned.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dial(withUpstream(ctx, name), network, addr)
+		}
+	}
+	if dialTLS := t.DialTLSContext; dialTLS != nil {
+		pinned.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialTLS(withUpstream(ctx, name), network, addr)
+		}
+	}
+	return pinned
+}
+
+type upstreamRoundTripper struct {
+	next       func() string
+	transports map[string]*hopByHopRoundTripper
+}
+
+func (rt *upstreamRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return rt.transports[rt.next()].RoundTrip(req)
 }
 
 type hopByHopRoundTripper struct {

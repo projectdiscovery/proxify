@@ -45,7 +45,9 @@ func HTTPRequestToMap(req *http.Request) (map[string]interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
-		req.Body = io.NopCloser(bytes.NewBuffer(body))
+		if req.Body != http.NoBody {
+			req.Body = io.NopCloser(bytes.NewBuffer(body))
+		}
 	}
 	m["body"] = string(body)
 
@@ -86,7 +88,9 @@ func HTTPResponseToMap(resp *http.Response) (map[string]interface{}, error) {
 			return nil, err
 		}
 		_ = resp.Body.Close()
-		resp.Body = io.NopCloser(bytes.NewBuffer(body))
+		if resp.Body != http.NoBody {
+			resp.Body = io.NopCloser(bytes.NewBuffer(body))
+		}
 	}
 	m["body"] = string(body)
 

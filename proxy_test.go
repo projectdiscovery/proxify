@@ -590,7 +590,7 @@ func TestUpstreamSOCKS5ProxyURLAndBareHost(t *testing.T) {
 				t.Fatalf("newSOCKS5ProxyRoundRobinDialer failed: %v", err)
 			}
 			fdOpts := fastdialer.DefaultOptions
-			fdOpts.ProxyDialer = &rrDialer
+			fdOpts.ProxyDialer = rrDialer.proxyDialer()
 			fd, err := fastdialer.NewDialer(fdOpts)
 			if err != nil {
 				t.Fatalf("fastdialer.NewDialer failed: %v", err)

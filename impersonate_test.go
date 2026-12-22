@@ -140,7 +140,7 @@ func TestTLSImpersonateThroughUpstreamHTTPProxy(t *testing.T) {
 	}
 	p := &Proxy{
 		options: &Options{TLSImpersonate: "chrome"},
-		Dialer:  newTestDialer(t, func(o *fastdialer.Options) { o.ProxyDialer = &upstream }),
+		Dialer:  newTestDialer(t, func(o *fastdialer.Options) { o.ProxyDialer = upstream.proxyDialer() }),
 	}
 	rt, err := p.getRoundTripper()
 	if err != nil {

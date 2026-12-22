@@ -2,7 +2,9 @@ package logger
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"hash"
 	"io"
 	"net/http"
 	"sync"
@@ -28,13 +30,29 @@ type bodyCapture struct {
 	err             error
 	capturedTrailer http.Header
 	done            chan struct{}
+	hash            hash.Hash
+	fullDone        chan struct{}
+	fullSum         [sha256.Size]byte
+	hashed          bool
+	hashDone        func()
+	queued          chan struct{}
+	request         *requestState
 }
 
 func captureBody(body io.ReadCloser, trailer http.Header, limit int) *bodyCapture {
+	return captureBodyHash(body, trailer, limit, false)
+}
+
+func captureBodyHash(body io.ReadCloser, trailer http.Header, limit int, withHash bool) *bodyCapture {
 	c := &bodyCapture{original: body, trailer: trailer, limit: limit, done: make(chan struct{})}
+	if withHash {
+		c.hash = sha256.New()
+		c.fullDone = make(chan struct{})
+	}
 	if body == nil || body == http.NoBody {
 		c.original = http.NoBody
 		c.finish(nil)
+		c.finishHashLocked()
 	}
 
 	return c
@@ -50,6 +68,10 @@ func (c *bodyCapture) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	c.activeReads--
 
+	if n > 0 && c.hash != nil {
+		c.hash.Write(p[:n])
+	}
+
 	if !c.complete {
 		size := n
 		if c.limit > 0 && size > c.limit-len(c.data) {
@@ -62,7 +84,16 @@ func (c *bodyCapture) Read(p []byte) (int, error) {
 		}
 	}
 
+	var newlyHashed bool
+	if err != nil || c.closed {
+		newlyHashed = c.finishHashLocked()
+	}
+	done := c.hashDone
+
 	c.mu.Unlock()
+	if newlyHashed && done != nil {
+		done()
+	}
 
 	return n, err
 }
@@ -73,12 +104,76 @@ func (c *bodyCapture) Close() error {
 
 	c.mu.Lock()
 	c.closed = true
+	var newlyHashed bool
 	if c.activeReads == 0 {
 		c.finish(nil)
+		newlyHashed = c.finishHashLocked()
 	}
+	done := c.hashDone
 	c.mu.Unlock()
+	if newlyHashed && done != nil {
+		done()
+	}
 
 	return err
+}
+
+func (c *bodyCapture) finishHashLocked() bool {
+	if c.hash == nil || c.hashed {
+		return false
+	}
+	c.hashed = true
+	c.hash.Sum(c.fullSum[:0])
+	close(c.fullDone)
+	return true
+}
+
+func (c *bodyCapture) setHashDone(fn func()) {
+	c.mu.Lock()
+	if c.hashed {
+		c.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	c.hashDone = fn
+	c.mu.Unlock()
+}
+
+func (c *bodyCapture) stop() {
+	c.mu.Lock()
+	c.finish(nil)
+	newlyHashed := c.finishHashLocked()
+	done := c.hashDone
+	c.mu.Unlock()
+	if newlyHashed && done != nil {
+		done()
+	}
+}
+
+func (c *bodyCapture) digestUntil(stop <-chan struct{}) [sha256.Size]byte {
+	if c.hash == nil {
+		return [sha256.Size]byte{}
+	}
+	if stop == nil {
+		<-c.fullDone
+	} else {
+		select {
+		case <-c.fullDone:
+		case <-stop:
+			c.stop()
+		}
+	}
+
+	c.mu.Lock()
+	sum := c.fullSum
+	c.mu.Unlock()
+	return sum
+}
+
+func (c *bodyCapture) digest() [sha256.Size]byte {
+	return c.digestUntil(nil)
 }
 
 // finish runs under mu, or during construction before the wrapper is published.

@@ -78,6 +78,49 @@ func TestReverseMode(t *testing.T) {
 	}
 }
 
+// Reverse mode keeps idle connections open; the first-byte timeout is only for
+// transparent redirects.
+func TestReverseModeKeepsIdleConnection(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer target.Close()
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	oldTimeout := sniffTimeout
+	sniffTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { sniffTimeout = oldTimeout })
+	addr := freeAddr(t)
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:  addr,
+		Reverse:         target.URL,
+		Verbosity:       types.VerbositySilent,
+		OutputDirectory: t.TempDir(),
+		Elastic:         &elastic.Options{},
+		Kafka:           &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Stop)
+	go func() { _ = p.Run() }()
+	waitListening(t, addr)
+
+	conn := dialProxy(t, addr)
+	time.Sleep(3 * sniffTimeout)
+	_, _ = fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if string(body) != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
+}
+
 func TestParseReverseTarget(t *testing.T) {
 	for raw, ok := range map[string]bool{
 		"":                        true,

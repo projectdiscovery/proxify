@@ -2,6 +2,7 @@ package proxify
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"math"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	rbtransport "github.com/projectdiscovery/roundrobin/transport"
 	"golang.org/x/net/proxy"
@@ -30,10 +32,26 @@ type httpProxyDialer struct {
 }
 
 // Dial connects to the address using the HTTP proxy.
-func (d *httpProxyDialer) Dial(_, addr string) (net.Conn, error) {
-	conn, err := d.forward.Dial("tcp", d.proxyURL.Host)
+func (d *httpProxyDialer) Dial(network, addr string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, addr)
+}
+
+// DialContext connects to the address using the HTTP proxy, giving up on the
+// CONNECT exchange when ctx is done.
+func (d *httpProxyDialer) DialContext(ctx context.Context, _, addr string) (net.Conn, error) {
+	var conn net.Conn
+	var err error
+	if cd, ok := d.forward.(proxy.ContextDialer); ok {
+		conn, err = cd.DialContext(ctx, "tcp", d.proxyURL.Host)
+	} else {
+		conn, err = d.forward.Dial("tcp", d.proxyURL.Host)
+	}
 	if err != nil {
 		return nil, err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+		defer func() { _ = conn.SetDeadline(time.Time{}) }()
 	}
 
 	connectReq := &http.Request{
@@ -68,59 +86,79 @@ func (d *httpProxyDialer) Dial(_, addr string) (net.Conn, error) {
 	return conn, nil
 }
 
-type httpProxyRoundRobinDialer struct {
-	proxyDialers map[string]httpProxyDialer
-	transport    *rbtransport.RoundTransport
+// roundRobinDialer dials through upstream proxies in turn, switching after
+// the configured number of requests.
+type roundRobinDialer struct {
+	dialers map[string]proxy.Dialer
+	names   []string
+	robin   *rbtransport.RoundTransport
 }
 
-// Dial connects to the address on the named network via one of the HTTP proxies using round-robin scheduling.
-func (d *httpProxyRoundRobinDialer) Dial(network, addr string) (net.Conn, error) {
-	nextProxyURL := d.transport.Next()
-	dialer, ok := d.proxyDialers[nextProxyURL]
+func newRoundRobinDialer(requestsNumber int, names []string, dialers map[string]proxy.Dialer) (*roundRobinDialer, error) {
+	robin, err := rbtransport.NewWithOptions(clampRequestsNumber(requestsNumber), names...)
+	if err != nil {
+		return nil, err
+	}
+	return &roundRobinDialer{dialers: dialers, names: names, robin: robin}, nil
+}
+
+// next returns the upstream proxy for the next request.
+func (d *roundRobinDialer) next() string {
+	return d.robin.Next()
+}
+
+// proxyDialer returns d in the form fastdialer takes.
+func (d *roundRobinDialer) proxyDialer() *proxy.Dialer {
+	var pd proxy.Dialer = d
+	return &pd
+}
+
+type upstreamKey struct{}
+
+// withUpstream pins the dials made with ctx to one upstream proxy, so a
+// request that was already counted is not counted again by its dial.
+func withUpstream(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, upstreamKey{}, name)
+}
+
+// Dial connects to the address through the next upstream proxy.
+func (d *roundRobinDialer) Dial(network, addr string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, addr)
+}
+
+// DialContext connects to the address through the upstream proxy pinned in
+// ctx, or the next one when none is.
+func (d *roundRobinDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	name, ok := ctx.Value(upstreamKey{}).(string)
+	if !ok {
+		name = d.next()
+	}
+	dialer, ok := d.dialers[name]
 	if !ok {
 		return nil, fmt.Errorf("no matching proxy dialer found")
+	}
+	if cd, ok := dialer.(proxy.ContextDialer); ok {
+		return cd.DialContext(ctx, network, addr)
 	}
 	return dialer.Dial(network, addr)
 }
 
-func newHTTPProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) (proxy.Dialer, error) {
+func newHTTPProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) (*roundRobinDialer, error) {
 	if len(upstreamProxies) == 0 {
 		return nil, fmt.Errorf("proxy URLs cannot be empty")
 	}
 
-	proxyURLs := make([]*url.URL, 0, len(upstreamProxies))
-	dialers := make(map[string]httpProxyDialer)
+	names := make([]string, 0, len(upstreamProxies))
+	dialers := make(map[string]proxy.Dialer)
 	for _, proxyAddr := range upstreamProxies {
 		proxyURL, err := url.Parse(proxyAddr)
 		if err != nil {
 			return nil, err
 		}
-		proxyURLs = append(proxyURLs, proxyURL)
-		dialer := httpProxyDialer{proxyURL: proxyURL, forward: proxy.Direct}
-		dialers[proxyURL.String()] = dialer
+		names = append(names, proxyURL.String())
+		dialers[proxyURL.String()] = &httpProxyDialer{proxyURL: proxyURL, forward: proxy.Direct}
 	}
-
-	robin, err := rbtransport.NewWithOptions(clampRequestsNumber(requestsNumber), toStringSlice(proxyURLs)...)
-	if err != nil {
-		return nil, err
-	}
-
-	return &httpProxyRoundRobinDialer{proxyDialers: dialers, transport: robin}, nil
-}
-
-type socks5ProxyRoundRobinDialer struct {
-	proxyDialers map[string]proxy.Dialer
-	robin        *rbtransport.RoundTransport
-}
-
-// Dial connects to the address on the named network via one of the SOCKS5 proxies using round-robin scheduling.
-func (d *socks5ProxyRoundRobinDialer) Dial(network, addr string) (net.Conn, error) {
-	nextProxyURL := d.robin.Next()
-	dialer, ok := d.proxyDialers[nextProxyURL]
-	if !ok {
-		return nil, fmt.Errorf("no matching proxy dialer found")
-	}
-	return dialer.Dial(network, addr)
+	return newRoundRobinDialer(requestsNumber, names, dialers)
 }
 
 func newSOCKS5Dialer(proxyAddr string) (proxy.Dialer, *url.URL, error) {
@@ -142,34 +180,20 @@ func newSOCKS5Dialer(proxyAddr string) (proxy.Dialer, *url.URL, error) {
 	return dialer, proxyURL, nil
 }
 
-func newSOCKS5ProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) (proxy.Dialer, error) {
+func newSOCKS5ProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) (*roundRobinDialer, error) {
 	if len(upstreamProxies) == 0 {
 		return nil, fmt.Errorf("proxy URLs cannot be empty")
 	}
 
-	proxyURLs := make([]*url.URL, 0, len(upstreamProxies))
+	names := make([]string, 0, len(upstreamProxies))
 	dialers := make(map[string]proxy.Dialer)
 	for _, proxyAddr := range upstreamProxies {
 		dialer, proxyURL, err := newSOCKS5Dialer(proxyAddr)
 		if err != nil {
 			return nil, err
 		}
-		proxyURLs = append(proxyURLs, proxyURL)
+		names = append(names, proxyURL.String())
 		dialers[proxyURL.String()] = dialer
 	}
-
-	robin, err := rbtransport.NewWithOptions(clampRequestsNumber(requestsNumber), toStringSlice(proxyURLs)...)
-	if err != nil {
-		return nil, err
-	}
-
-	return &socks5ProxyRoundRobinDialer{proxyDialers: dialers, robin: robin}, nil
-}
-
-func toStringSlice(urls []*url.URL) []string {
-	s := make([]string, len(urls))
-	for i, u := range urls {
-		s[i] = u.String()
-	}
-	return s
+	return newRoundRobinDialer(requestsNumber, names, dialers)
 }
