@@ -208,8 +208,8 @@ func TestWriteEscapesUnprintableValues(t *testing.T) {
 		{"a\ufffeb", true},
 		{"a\u2028b", true},
 		{"1\u2029", true},
-		{"a\rb", true},
-		{"a\r\nb", true},
+		{"a\rb", false},
+		{"a\r\nb", false},
 		{"\tx\ny", true},
 		{"\n\tx\ny", true},
 		{"x\n\ty", true},
@@ -248,6 +248,33 @@ func TestWriteEscapesUnprintableValues(t *testing.T) {
 		if c.exact && got.Response.Header["x"] != c.value {
 			t.Errorf("value %q: got %q\n%s", c.value, got.Response.Header["x"], out)
 		}
+	}
+}
+
+func TestWriteKeepsCRLFRawAsLiteralBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.yaml")
+	w, err := NewYamlMultiDocWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(&types.HTTPRequestResponseLog{
+		Request: &types.HTTPRequest{Raw: "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "raw: |") {
+		t.Errorf("CRLF raw request is not a literal block:\n%s", out)
+	}
+	var got types.HTTPRequestResponseLog
+	if err := yamlv3.Unmarshal(out, &got); err != nil {
+		t.Fatalf("yaml.v3 failed to parse output: %s\n%s", err, out)
 	}
 }
 

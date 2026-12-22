@@ -99,7 +99,7 @@ func hasControlCharacter(v string) bool {
 }
 
 func hasBlockControlCharacter(v string) bool {
-	return hasUnprintable(v) || strings.ContainsRune(v, '\r') || strings.HasPrefix(strings.TrimLeft(v, "\n"), "\t") || strings.HasPrefix(strings.TrimLeft(v, "\n"), " ") || strings.IndexFunc(v, func(r rune) bool {
+	return hasUnprintable(v) || strings.HasPrefix(strings.TrimLeft(v, "\n"), "\t") || strings.HasPrefix(strings.TrimLeft(v, "\n"), " ") || strings.IndexFunc(v, func(r rune) bool {
 		return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f || (r >= 0x80 && r <= 0x9f)
 	}) >= 0
 }
