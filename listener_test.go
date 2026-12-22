@@ -13,7 +13,7 @@ func TestSniffTLSListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newSniffTLSListener(raw, &tls.Config{}, sniffTimeout)
+	l := newSniffTLSListener(raw, &tls.Config{}, sniffTimeout, nil)
 	defer func() { _ = l.Close() }()
 	addr := raw.Addr().String()
 
@@ -70,7 +70,7 @@ func TestSniffTLSListenerTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newSniffTLSListener(raw, &tls.Config{}, 50*time.Millisecond)
+	l := newSniffTLSListener(raw, &tls.Config{}, 50*time.Millisecond, nil)
 	defer func() { _ = l.Close() }()
 
 	silent := dialProxy(t, raw.Addr().String())

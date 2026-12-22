@@ -238,11 +238,6 @@ func (options *Options) validate() error {
 		return errors.New("can't use upstream HTTP proxies and upstream SOCKS5 proxies at the same time")
 	}
 
-	// Redirected TLS is always intercepted: these lists only apply to CONNECT.
-	if options.Transparent && (len(options.PassThrough) > 0 || len(options.Inspect) > 0) {
-		return errors.New("can't use -transparent with -passthrough or -inspect")
-	}
-
 	if len(options.PassThrough) > 0 && len(options.Inspect) > 0 {
 		return errors.New("can't use -passthrough and -inspect at the same time")
 	}

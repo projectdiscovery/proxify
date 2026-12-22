@@ -7,20 +7,24 @@ import (
 	"testing"
 )
 
-func TestValidateRejectsTransparentWithDomainLists(t *testing.T) {
+func TestValidateRejectsTransparentConflicts(t *testing.T) {
 	for name, options := range map[string]*Options{
-		"passthrough": {Transparent: true, PassThrough: []string{"pinned.example.com"}},
-		"inspect":     {Transparent: true, Inspect: []string{"api.example.com"}},
-		"reverse":     {Transparent: true, Reverse: "https://api.example.com"},
-		"auth":        {Transparent: true, Auth: "user:pass"},
+		"reverse": {Transparent: true, Reverse: "https://api.example.com"},
+		"auth":    {Transparent: true, Auth: "user:pass"},
 	} {
 		err := options.validate()
 		if err == nil || !strings.Contains(err.Error(), "-transparent") {
 			t.Errorf("%s: err = %v, want a -transparent conflict", name, err)
 		}
 	}
-	if err := (&Options{Transparent: true}).validate(); err != nil {
-		t.Fatalf("-transparent alone: %v", err)
+	for name, options := range map[string]*Options{
+		"alone":       {Transparent: true},
+		"passthrough": {Transparent: true, PassThrough: []string{"pinned.example.com"}},
+		"inspect":     {Transparent: true, Inspect: []string{"api.example.com"}},
+	} {
+		if err := options.validate(); err != nil {
+			t.Errorf("-transparent %s: %v", name, err)
+		}
 	}
 }
 
@@ -37,7 +41,7 @@ func TestParseOptionsValidatesConfigFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "proxify.yaml")
-	if err := os.WriteFile(cfg, []byte("inspect:\n  - api.example.com\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte("auth: user:pass\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	args := os.Args
