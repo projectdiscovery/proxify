@@ -213,6 +213,9 @@ func TestWriteEscapesUnprintableValues(t *testing.T) {
 		{"\tx\ny", true},
 		{"\n\tx\ny", true},
 		{"x\n\ty", true},
+		{" x\ny", true},
+		{"\n  <html>\n</html>\n", true},
+		{"x\n  y", true},
 	}
 	for _, c := range cases {
 		path := filepath.Join(t.TempDir(), "log.yaml")
