@@ -64,6 +64,7 @@ type Options struct {
 	Inspect                     goflags.StringSlice
 	Auth                        string
 	Reverse                     string
+	Transparent                 bool
 	MaxSize                     int
 	Dedupe                      bool
 	DisableUpdateCheck          bool // DisableUpdateCheck disables automatic update check
@@ -111,6 +112,7 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringVarP(&options.DNSMapping, "dns-mapping", "dm", "", "Domain to IP DNS mapping (eg domain:ip,domain:ip,..)"),
 		flagSet.StringVarP(&options.DNSFallbackResolver, "resolver", "r", "", "Custom DNS resolvers to use (ip:port)"),
 		flagSet.StringVar(&options.Reverse, "reverse", "", "Reverse proxy mode: forward every request on the HTTP listener to this URL (eg https://api.example.com)"),
+		flagSet.BoolVar(&options.Transparent, "transparent", false, "Transparent proxy mode: also accept requests redirected to the HTTP listener by a firewall rule and route them by Host header, intercepting TLS by SNI"),
 	)
 
 	flagSet.CreateGroup("proxy", "Proxy",
@@ -157,23 +159,6 @@ func ParseOptions() (*Options, error) {
 		readFlagsConfig(flagSet, options.ConfigDir)
 	}
 
-	if (options.ClientCert == "") != (options.ClientKey == "") {
-		return nil, errors.New("-client-cert and -client-key must be used together")
-	}
-
-	// Reverse mode clients are not proxy-aware and never send Proxy-Authorization.
-	if options.Reverse != "" && options.Auth != "" {
-		return nil, errors.New("can't use -reverse and -auth at the same time")
-	}
-
-	if len(options.UpstreamHTTPProxies) > 0 && len(options.UpstreamSOCKS5Proxies) > 0 {
-		return nil, errors.New("can't use upstream HTTP proxies and upstream SOCKS5 proxies at the same time")
-	}
-
-	if len(options.PassThrough) > 0 && len(options.Inspect) > 0 {
-		return nil, errors.New("can't use -passthrough and -inspect at the same time")
-	}
-
 	if cfgFile != "" {
 		if !fileutil.FileExists(cfgFile) {
 			gologger.Fatal().Msgf("given config file '%s' does not exist", cfgFile)
@@ -182,6 +167,10 @@ func ParseOptions() (*Options, error) {
 		if err := flagSet.MergeConfigFile(cfgFile); err != nil {
 			gologger.Fatal().Msgf("Could not read config: %s\n", err)
 		}
+	}
+
+	if err := options.validate(); err != nil {
+		return nil, err
 	}
 
 	if err := options.createLoggerConfigIfNotExists(); err != nil {
@@ -225,6 +214,39 @@ func ParseOptions() (*Options, error) {
 	}
 
 	return options, nil
+}
+
+// validate rejects flag combinations that cannot work together.
+func (options *Options) validate() error {
+	if (options.ClientCert == "") != (options.ClientKey == "") {
+		return errors.New("-client-cert and -client-key must be used together")
+	}
+
+	// Reverse mode clients are not proxy-aware and never send Proxy-Authorization.
+	if options.Reverse != "" && options.Auth != "" {
+		return errors.New("can't use -reverse and -auth at the same time")
+	}
+	if options.Transparent && options.Reverse != "" {
+		return errors.New("can't use -transparent and -reverse at the same time")
+	}
+	// Redirected clients never send Proxy-Authorization either.
+	if options.Transparent && options.Auth != "" {
+		return errors.New("can't use -transparent and -auth at the same time")
+	}
+
+	if len(options.UpstreamHTTPProxies) > 0 && len(options.UpstreamSOCKS5Proxies) > 0 {
+		return errors.New("can't use upstream HTTP proxies and upstream SOCKS5 proxies at the same time")
+	}
+
+	// Redirected TLS is always intercepted: these lists only apply to CONNECT.
+	if options.Transparent && (len(options.PassThrough) > 0 || len(options.Inspect) > 0) {
+		return errors.New("can't use -transparent with -passthrough or -inspect")
+	}
+
+	if len(options.PassThrough) > 0 && len(options.Inspect) > 0 {
+		return errors.New("can't use -passthrough and -inspect at the same time")
+	}
+	return nil
 }
 
 // readFlagsConfig reads the config file from the default config dir and copies it to the current config dir.

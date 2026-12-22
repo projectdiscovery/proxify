@@ -66,6 +66,7 @@ func NewRunner(options *Options) (*Runner, error) {
 		ClientCert:                  options.ClientCert,
 		ClientKey:                   options.ClientKey,
 		Reverse:                     options.Reverse,
+		Transparent:                 options.Transparent,
 		Inspect:                     options.Inspect,
 		Auth:                        options.Auth,
 	})
