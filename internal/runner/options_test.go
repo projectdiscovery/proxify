@@ -11,6 +11,8 @@ func TestValidateRejectsTransparentWithDomainLists(t *testing.T) {
 	for name, options := range map[string]*Options{
 		"passthrough": {Transparent: true, PassThrough: []string{"pinned.example.com"}},
 		"inspect":     {Transparent: true, Inspect: []string{"api.example.com"}},
+		"reverse":     {Transparent: true, Reverse: "https://api.example.com"},
+		"auth":        {Transparent: true, Auth: "user:pass"},
 	} {
 		err := options.validate()
 		if err == nil || !strings.Contains(err.Error(), "-transparent") {
@@ -23,8 +25,14 @@ func TestValidateRejectsTransparentWithDomainLists(t *testing.T) {
 }
 
 func TestParseOptionsValidatesConfigFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AppData", filepath.Join(home, "AppData"))
+	t.Setenv("LocalAppData", filepath.Join(home, "AppData", "Local"))
 	dir := t.TempDir()
-	// A local config.yaml keeps ParseOptions from copying the one in the home directory.
+	// A local config.yaml keeps ParseOptions from copying the default one in the home directory.
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("silent: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

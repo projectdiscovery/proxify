@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -537,7 +538,11 @@ func (p *Proxy) Run() error {
 			gologger.Fatal().Msgf("failed to setup listener got %v", err)
 		}
 		if p.reverse != nil || p.options.Transparent {
-			l = newSniffTLSListener(l, certs.GetMitMConfig().TLS())
+			timeout := time.Duration(0)
+			if p.options.Transparent {
+				timeout = sniffTimeout
+			}
+			l = newSniffTLSListener(l, certs.GetMitMConfig().TLS(), timeout)
 		}
 		p.listenAddr = l.Addr().String()
 		wg.Add(1)

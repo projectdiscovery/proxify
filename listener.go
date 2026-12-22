@@ -13,8 +13,8 @@ import (
 const tlsRecordHandshake = 0x16
 
 // sniffTimeout bounds how long a connection may stay silent before its first
-// byte; clients of both protocols speak first.
-const sniffTimeout = 10 * time.Second
+// byte in transparent mode; clients of both protocols speak first.
+var sniffTimeout = 10 * time.Second
 
 // sniffTLSListener serves TLS and plain HTTP on one port. Connections are
 // sniffed in their own goroutines, so a slow client never blocks Accept, and
@@ -23,9 +23,12 @@ const sniffTimeout = 10 * time.Second
 type sniffTLSListener struct {
 	net.Listener
 	config    *tls.Config
+	timeout   time.Duration
 	accepted  chan accepted
 	closed    chan struct{}
 	closeOnce sync.Once
+	mu        sync.Mutex
+	sniffing  map[net.Conn]struct{}
 }
 
 type accepted struct {
@@ -33,12 +36,14 @@ type accepted struct {
 	err  error
 }
 
-func newSniffTLSListener(l net.Listener, config *tls.Config) *sniffTLSListener {
+func newSniffTLSListener(l net.Listener, config *tls.Config, timeout time.Duration) *sniffTLSListener {
 	s := &sniffTLSListener{
 		Listener: l,
 		config:   config,
+		timeout:  timeout,
 		accepted: make(chan accepted),
 		closed:   make(chan struct{}),
+		sniffing: make(map[net.Conn]struct{}),
 	}
 	go s.acceptLoop()
 	return s
@@ -54,7 +59,14 @@ func (l *sniffTLSListener) Accept() (net.Conn, error) {
 }
 
 func (l *sniffTLSListener) Close() error {
-	l.closeOnce.Do(func() { close(l.closed) })
+	l.closeOnce.Do(func() {
+		l.mu.Lock()
+		close(l.closed)
+		for conn := range l.sniffing {
+			_ = conn.Close()
+		}
+		l.mu.Unlock()
+	})
 	return l.Listener.Close()
 }
 
@@ -69,12 +81,40 @@ func (l *sniffTLSListener) acceptLoop() {
 			}
 			continue
 		}
+		if !l.track(conn) {
+			_ = conn.Close()
+			return
+		}
 		go func() {
-			if c := l.sniff(conn); c != nil && !l.deliver(accepted{conn: c}) {
+			c := l.sniff(conn)
+			if c == nil {
+				l.untrack(conn)
+				return
+			}
+			if !l.deliver(accepted{conn: c}) {
 				_ = c.Close()
 			}
+			l.untrack(conn)
 		}()
 	}
+}
+
+func (l *sniffTLSListener) track(conn net.Conn) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	select {
+	case <-l.closed:
+		return false
+	default:
+		l.sniffing[conn] = struct{}{}
+		return true
+	}
+}
+
+func (l *sniffTLSListener) untrack(conn net.Conn) {
+	l.mu.Lock()
+	delete(l.sniffing, conn)
+	l.mu.Unlock()
 }
 
 func (l *sniffTLSListener) deliver(a accepted) bool {
@@ -87,10 +127,14 @@ func (l *sniffTLSListener) deliver(a accepted) bool {
 }
 
 func (l *sniffTLSListener) sniff(conn net.Conn) net.Conn {
-	_ = conn.SetReadDeadline(time.Now().Add(sniffTimeout))
+	if l.timeout > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(l.timeout))
+	}
 	br := bufio.NewReader(conn)
 	first, err := br.Peek(1)
-	_ = conn.SetReadDeadline(time.Time{})
+	if l.timeout > 0 {
+		_ = conn.SetReadDeadline(time.Time{})
+	}
 	if err != nil {
 		_ = conn.Close()
 		return nil
