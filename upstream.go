@@ -159,7 +159,7 @@ func newHTTPProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) 
 			return nil, fmt.Errorf("invalid http proxy address %q", proxyAddr)
 		}
 		name := proxyURL.String()
-		if proxyURL.Port() == "" {
+		if proxyURL.Port() == "" && proxyURL.Scheme == "http" {
 			proxyURL.Host = net.JoinHostPort(proxyURL.Hostname(), "80")
 		}
 		names = append(names, name)

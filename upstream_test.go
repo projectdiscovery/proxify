@@ -66,6 +66,18 @@ func TestHTTPProxyDialerDefaultPort(t *testing.T) {
 	}
 }
 
+// An https upstream is dialed without TLS, so it must not get the plain-text
+// port 80, where its credentials would go out in the clear.
+func TestHTTPProxyDialerNoDefaultPortForHTTPS(t *testing.T) {
+	dialer, err := newHTTPProxyRoundRobinDialer(1, []string{"https://user:pass@proxy.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dialer.dialers["https://user:pass@proxy.example"].(*httpProxyDialer).proxyURL.Host; got != "proxy.example" {
+		t.Fatalf("proxy host = %q, want proxy.example", got)
+	}
+}
+
 func TestNewSOCKS5ProxyRoundRobinDialer(t *testing.T) {
 	tests := []struct {
 		name            string
