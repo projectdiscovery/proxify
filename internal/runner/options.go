@@ -316,6 +316,9 @@ func (options *Options) createLoggerConfigIfNotExists() error {
 		Elastic: elastic.Options{},
 		Kafka:   kafka.Options{},
 	}
+	if err := os.MkdirAll(filepath.Dir(options.LoggerConfig), permissionutil.ConfigFolderPermission); err != nil {
+		return errkit.Wrap(err, "could not create config file")
+	}
 	loggerConfigFile, err := os.Create(options.LoggerConfig)
 	if err != nil {
 		return errkit.Wrap(err, "could not create config file")
