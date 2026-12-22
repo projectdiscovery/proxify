@@ -151,12 +151,23 @@ func newHTTPProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) 
 	names := make([]string, 0, len(upstreamProxies))
 	dialers := make(map[string]proxy.Dialer)
 	for _, proxyAddr := range upstreamProxies {
-		proxyURL, err := url.Parse(proxyAddr)
+		normalized := proxyAddr
+		if !strings.Contains(normalized, "://") {
+			normalized = "http://" + normalized
+		}
+		proxyURL, err := url.Parse(normalized)
 		if err != nil {
 			return nil, err
 		}
-		names = append(names, proxyURL.String())
-		dialers[proxyURL.String()] = &httpProxyDialer{proxyURL: proxyURL, forward: proxy.Direct}
+		if proxyURL.Host == "" {
+			return nil, fmt.Errorf("invalid http proxy address %q", proxyAddr)
+		}
+		name := proxyURL.String()
+		if proxyURL.Port() == "" && proxyURL.Scheme == "http" {
+			proxyURL.Host = net.JoinHostPort(proxyURL.Hostname(), "80")
+		}
+		names = append(names, name)
+		dialers[name] = &httpProxyDialer{proxyURL: proxyURL, forward: proxy.Direct}
 	}
 	return newRoundRobinDialer(requestsNumber, names, dialers)
 }
