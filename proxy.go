@@ -529,7 +529,11 @@ func (p *Proxy) Run() error {
 			if p.options.Transparent {
 				timeout = sniffTimeout
 			}
-			l = newSniffTLSListener(l, certs.GetMitMConfig().TLS(), timeout)
+			var passthrough func(net.Conn, string) bool
+			if p.options.Transparent && (len(p.options.PassThrough) > 0 || len(p.options.Inspect) > 0) {
+				passthrough = p.relayRedirectedTLS
+			}
+			l = newSniffTLSListener(l, certs.GetMitMConfig().TLS(), timeout, passthrough)
 		}
 		p.listenAddr = l.Addr().String()
 		wg.Add(1)
@@ -555,10 +559,57 @@ func (p *Proxy) Run() error {
 
 // skipMITM reports whether a CONNECT tunnel should be relayed without interception.
 func (p *Proxy) skipMITM(req *http.Request) bool {
+	return p.skipMITMHost(req.Host)
+}
+
+func (p *Proxy) skipMITMHost(hostport string) bool {
 	if len(p.options.Inspect) > 0 {
-		return !util.MatchAnyRegex(p.options.Inspect, req.Host)
+		return !util.MatchAnyRegex(p.options.Inspect, hostport)
 	}
-	return util.MatchAnyRegex(p.options.PassThrough, req.Host)
+	return util.MatchAnyRegex(p.options.PassThrough, hostport)
+}
+
+// transparentTLSPort is where redirected TLS that skips interception is sent:
+// only the SNI name of the original destination is known.
+var transparentTLSPort = "443"
+
+// relayRedirectedTLS relays a redirected TLS connection to its SNI name
+// untouched when -passthrough or -inspect says so, matching the name the way
+// a CONNECT host:port is matched.
+func (p *Proxy) relayRedirectedTLS(conn net.Conn, serverName string) bool {
+	target := net.JoinHostPort(serverName, transparentTLSPort)
+	if !p.skipMITMHost(target) {
+		return false
+	}
+	go func() {
+		defer func() { _ = conn.Close() }()
+		upstream, err := p.Dialer.Dial(context.Background(), "tcp", target)
+		if err != nil {
+			gologger.Warning().Msgf("Could not relay redirected TLS to %s: %s\n", target, err)
+			return
+		}
+		defer func() { _ = upstream.Close() }()
+		done := make(chan struct{}, 2)
+		// A side that stops sending is half-closed toward the other, which
+		// may still answer, as in a CONNECT passthrough tunnel.
+		go func() { _, _ = io.Copy(upstream, conn); closeWrite(upstream); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(conn, upstream); closeWrite(conn); done <- struct{}{} }()
+		<-done
+		<-done
+	}()
+	return true
+}
+
+// closeWrite half-closes c when it supports it, and fully closes it otherwise.
+func closeWrite(c net.Conn) {
+	if b, ok := c.(*bufferedConn); ok {
+		c = b.Conn
+	}
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+		return
+	}
+	_ = c.Close()
 }
 
 func (p *Proxy) Stop() {
