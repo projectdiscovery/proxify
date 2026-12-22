@@ -590,12 +590,26 @@ func (p *Proxy) relayRedirectedTLS(conn net.Conn, serverName string) bool {
 		}
 		defer func() { _ = upstream.Close() }()
 		done := make(chan struct{}, 2)
-		go func() { _, _ = io.Copy(upstream, conn); done <- struct{}{} }()
-		go func() { _, _ = io.Copy(conn, upstream); done <- struct{}{} }()
-		// Either side ending ends the tunnel; the deferred closes stop the other copy.
+		// A side that stops sending is half-closed toward the other, which
+		// may still answer, as in a CONNECT passthrough tunnel.
+		go func() { _, _ = io.Copy(upstream, conn); closeWrite(upstream); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(conn, upstream); closeWrite(conn); done <- struct{}{} }()
+		<-done
 		<-done
 	}()
 	return true
+}
+
+// closeWrite half-closes c when it supports it, and fully closes it otherwise.
+func closeWrite(c net.Conn) {
+	if b, ok := c.(*bufferedConn); ok {
+		c = b.Conn
+	}
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+		return
+	}
+	_ = c.Close()
 }
 
 func (p *Proxy) Stop() {

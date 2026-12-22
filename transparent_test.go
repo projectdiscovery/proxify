@@ -152,3 +152,80 @@ func TestTransparentModeHonorsDomainLists(t *testing.T) {
 		})
 	}
 }
+
+// A relayed client that half-closes after its request still gets the whole
+// response, as through a CONNECT passthrough tunnel.
+func TestTransparentRelayKeepsResponseAfterHalfClose(t *testing.T) {
+	if err := certs.LoadCerts(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = upstream.Close() }()
+	go func() {
+		conn, err := upstream.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.Copy(io.Discard, conn) // until the client's half-close
+		time.Sleep(50 * time.Millisecond)
+		_, _ = conn.Write([]byte("response"))
+	}()
+	defer func(p string) { transparentTLSPort = p }(transparentTLSPort)
+	transparentTLSPort = port(upstream.Addr().String())
+
+	addr := freeAddr(t)
+	p, err := NewProxy(&Options{
+		ListenAddrHTTP:  addr,
+		Transparent:     true,
+		PassThrough:     []string{".*"},
+		Verbosity:       types.VerbositySilent,
+		OutputDirectory: t.TempDir(),
+		Elastic:         &elastic.Options{},
+		Kafka:           &kafka.Options{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Stop)
+	go func() { _ = p.Run() }()
+	waitListening(t, addr)
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write(clientHello(t, "localhost")); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.(*net.TCPConn).CloseWrite()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got, _ := io.ReadAll(conn)
+	if string(got) != "response" {
+		t.Fatalf("relayed response = %q, want %q", got, "response")
+	}
+}
+
+// clientHello returns the first TLS record a client sends for serverName.
+func clientHello(t *testing.T, serverName string) []byte {
+	t.Helper()
+	client, server := net.Pipe()
+	defer func() { _ = server.Close() }()
+	go func() {
+		_ = tls.Client(client, &tls.Config{ServerName: serverName}).Handshake() //nolint:gosec
+		_ = client.Close()
+	}()
+	header := make([]byte, 5)
+	if _, err := io.ReadFull(server, header); err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, int(header[3])<<8|int(header[4]))
+	if _, err := io.ReadFull(server, body); err != nil {
+		t.Fatal(err)
+	}
+	return append(header, body...)
+}
