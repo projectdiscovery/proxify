@@ -151,7 +151,11 @@ func newHTTPProxyRoundRobinDialer(requestsNumber int, upstreamProxies []string) 
 	names := make([]string, 0, len(upstreamProxies))
 	dialers := make(map[string]proxy.Dialer)
 	for _, proxyAddr := range upstreamProxies {
-		proxyURL, err := url.Parse(proxyAddr)
+		normalized := proxyAddr
+		if !strings.Contains(normalized, "://") {
+			normalized = "http://" + normalized
+		}
+		proxyURL, err := url.Parse(normalized)
 		if err != nil {
 			return nil, err
 		}

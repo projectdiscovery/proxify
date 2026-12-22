@@ -39,6 +39,16 @@ func TestNewHTTPProxyRoundRobinDialer(t *testing.T) {
 		{
 			name:            "no scheme",
 			upstreamProxies: []string{"localhost:7777"},
+			shouldThrowErr:  false,
+		},
+		{
+			name:            "no scheme ip",
+			upstreamProxies: []string{"127.0.0.1:7777"},
+			shouldThrowErr:  false,
+		},
+		{
+			name:            "empty host",
+			upstreamProxies: []string{"http://"},
 			shouldThrowErr:  true,
 		},
 	}
@@ -75,6 +85,29 @@ func TestHTTPProxyDialerNoDefaultPortForHTTPS(t *testing.T) {
 	}
 	if got := dialer.dialers["https://user:pass@proxy.example"].(*httpProxyDialer).proxyURL.Host; got != "proxy.example" {
 		t.Fatalf("proxy host = %q, want proxy.example", got)
+	}
+}
+
+func TestHTTPProxyDialerNoScheme(t *testing.T) {
+	tests := []struct {
+		input, name, host string
+	}{
+		{"localhost:7777", "http://localhost:7777", "localhost:7777"},
+		{"127.0.0.1:7777", "http://127.0.0.1:7777", "127.0.0.1:7777"},
+		{"proxy.example", "http://proxy.example", "proxy.example:80"},
+	}
+	for _, test := range tests {
+		dialer, err := newHTTPProxyRoundRobinDialer(1, []string{test.input})
+		if err != nil {
+			t.Fatalf("%s: %v", test.input, err)
+		}
+		d, ok := dialer.dialers[test.name].(*httpProxyDialer)
+		if !ok {
+			t.Fatalf("%s: no dialer named %s", test.input, test.name)
+		}
+		if got := d.proxyURL.Host; got != test.host {
+			t.Errorf("%s: proxy host = %q, want %q", test.input, got, test.host)
+		}
 	}
 }
 
