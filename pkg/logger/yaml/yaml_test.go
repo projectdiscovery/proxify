@@ -196,6 +196,58 @@ func TestWritePreservesControlCharactersInQuotedAndMultilineValues(t *testing.T)
 	}
 }
 
+func TestWriteEscapesUnprintableValues(t *testing.T) {
+	cases := []struct {
+		value string
+		exact bool
+	}{
+		{"a#b\xe9c", false},
+		{"\xe9", false},
+		{"1\xe9", false},
+		{"a\xe9\nb", false},
+		{"a\ufffeb", true},
+		{"a\u2028b", true},
+		{"1\u2029", true},
+		{"a\rb", true},
+		{"a\r\nb", true},
+		{"\tx\ny", true},
+		{"\n\tx\ny", true},
+		{"x\n\ty", true},
+	}
+	for _, c := range cases {
+		path := filepath.Join(t.TempDir(), "log.yaml")
+		w, err := NewYamlMultiDocWriter(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Write(&types.HTTPRequestResponseLog{
+			URL:      "http://example.com",
+			Response: &types.HTTPResponse{Header: map[string]string{"x": c.value}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		out, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got types.HTTPRequestResponseLog
+		if err := yamlv3.Unmarshal(out, &got); err != nil {
+			t.Errorf("value %q: yaml.v3 failed to parse output: %s\n%s", c.value, err, out)
+			continue
+		}
+		if got.Response == nil {
+			t.Errorf("value %q: response missing\n%s", c.value, out)
+			continue
+		}
+		if c.exact && got.Response.Header["x"] != c.value {
+			t.Errorf("value %q: got %q\n%s", c.value, got.Response.Header["x"], out)
+		}
+	}
+}
+
 func TestWriteSeparatesDocuments(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log.yaml")
 	w, err := NewYamlMultiDocWriter(path)

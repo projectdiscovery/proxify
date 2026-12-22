@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
@@ -92,15 +93,21 @@ func (q numberLikeQuoter) Visit(node ast.Node) ast.Visitor {
 }
 
 func hasControlCharacter(v string) bool {
-	return strings.IndexFunc(v, func(r rune) bool {
+	return hasUnprintable(v) || strings.IndexFunc(v, func(r rune) bool {
 		return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
 	}) >= 0
 }
 
 func hasBlockControlCharacter(v string) bool {
-	return strings.IndexFunc(v, func(r rune) bool {
+	return hasUnprintable(v) || strings.ContainsRune(v, '\r') || strings.HasPrefix(strings.TrimLeft(v, "\n"), "\t") || strings.IndexFunc(v, func(r rune) bool {
 		return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f || (r >= 0x80 && r <= 0x9f)
 	}) >= 0
+}
+
+// hasUnprintable reports invalid UTF-8 and characters that YAML readers reject
+// or treat as line breaks, so they must be escaped in a double-quoted scalar.
+func hasUnprintable(v string) bool {
+	return !utf8.ValidString(v) || strings.ContainsAny(v, "\u2028\u2029\ufffe\uffff")
 }
 
 // Close closes the file writer.
