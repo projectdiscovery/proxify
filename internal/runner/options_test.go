@@ -52,3 +52,32 @@ func TestParseOptionsValidatesConfigFile(t *testing.T) {
 		t.Fatalf("err = %v, want a -transparent conflict from the config file", err)
 	}
 }
+
+func TestParseOptionsYAMLOutputKeepsDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AppData", filepath.Join(home, "AppData"))
+	t.Setenv("LocalAppData", filepath.Join(home, "AppData", "Local"))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("silent: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := os.Args
+	t.Cleanup(func() { os.Args = args })
+	for output, want := range map[string]string{
+		filepath.Join(dir, "jsonl", "traffic.jsonl"): filepath.Join(dir, "jsonl", "traffic.yaml"),
+		filepath.Join(dir, "jsonl-capture.log"):      filepath.Join(dir, "jsonl-capture.log"),
+	} {
+		os.Args = []string{"proxify", "-o", output, "-of", "yaml", "-config-directory", dir, "-disable-update-check", "-silent"}
+
+		options, err := ParseOptions()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if options.OutputFile != want {
+			t.Errorf("-o %s: OutputFile = %q, want %q", output, options.OutputFile, want)
+		}
+	}
+}

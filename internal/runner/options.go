@@ -209,8 +209,8 @@ func ParseOptions() (*Options, error) {
 		options.OutputFile = "proxify_logs.jsonl"
 	}
 
-	if options.OutputFormat == "yaml" {
-		options.OutputFile = strings.ReplaceAll(options.OutputFile, "jsonl", "yaml")
+	if options.OutputFormat == "yaml" && strings.HasSuffix(options.OutputFile, ".jsonl") {
+		options.OutputFile = strings.TrimSuffix(options.OutputFile, ".jsonl") + ".yaml"
 	}
 
 	return options, nil
@@ -310,6 +310,9 @@ func (options *Options) createLoggerConfigIfNotExists() error {
 	config := &logger.Config{
 		Elastic: elastic.Options{},
 		Kafka:   kafka.Options{},
+	}
+	if err := os.MkdirAll(filepath.Dir(options.LoggerConfig), permissionutil.ConfigFolderPermission); err != nil {
+		return errkit.Wrap(err, "could not create config file")
 	}
 	loggerConfigFile, err := os.Create(options.LoggerConfig)
 	if err != nil {
