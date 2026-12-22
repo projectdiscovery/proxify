@@ -209,8 +209,8 @@ func ParseOptions() (*Options, error) {
 		options.OutputFile = "proxify_logs.jsonl"
 	}
 
-	if options.OutputFormat == "yaml" {
-		options.OutputFile = strings.ReplaceAll(options.OutputFile, "jsonl", "yaml")
+	if options.OutputFormat == "yaml" && strings.HasSuffix(options.OutputFile, ".jsonl") {
+		options.OutputFile = strings.TrimSuffix(options.OutputFile, ".jsonl") + ".yaml"
 	}
 
 	return options, nil
