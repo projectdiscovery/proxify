@@ -2,8 +2,10 @@ package proxify
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -29,6 +31,10 @@ type sniffTLSListener struct {
 	closeOnce sync.Once
 	mu        sync.Mutex
 	sniffing  map[net.Conn]struct{}
+
+	// passthrough, when set, sees each TLS connection's SNI name first and
+	// returns true when it takes the connection over instead of interception.
+	passthrough func(conn net.Conn, serverName string) bool
 }
 
 type accepted struct {
@@ -36,14 +42,15 @@ type accepted struct {
 	err  error
 }
 
-func newSniffTLSListener(l net.Listener, config *tls.Config, timeout time.Duration) *sniffTLSListener {
+func newSniffTLSListener(l net.Listener, config *tls.Config, timeout time.Duration, passthrough func(net.Conn, string) bool) *sniffTLSListener {
 	s := &sniffTLSListener{
-		Listener: l,
-		config:   config,
-		timeout:  timeout,
-		accepted: make(chan accepted),
-		closed:   make(chan struct{}),
-		sniffing: make(map[net.Conn]struct{}),
+		Listener:    l,
+		config:      config,
+		timeout:     timeout,
+		passthrough: passthrough,
+		accepted:    make(chan accepted),
+		closed:      make(chan struct{}),
+		sniffing:    make(map[net.Conn]struct{}),
 	}
 	go s.acceptLoop()
 	return s
@@ -140,8 +147,49 @@ func (l *sniffTLSListener) sniff(conn net.Conn) net.Conn {
 		return nil
 	}
 	buffered := &bufferedConn{Conn: conn, r: br}
-	if first[0] == tlsRecordHandshake {
-		return tls.Server(buffered, l.config)
+	if first[0] != tlsRecordHandshake {
+		return buffered
 	}
-	return buffered
+	if l.passthrough != nil {
+		if l.timeout > 0 {
+			_ = conn.SetReadDeadline(time.Now().Add(l.timeout))
+		}
+		serverName, replay := peekServerName(buffered)
+		if l.timeout > 0 {
+			_ = conn.SetReadDeadline(time.Time{})
+		}
+		if serverName != "" && l.passthrough(replay, serverName) {
+			return nil
+		}
+		buffered = replay
+	}
+	return tls.Server(buffered, l.config)
 }
+
+var errHelloRead = errors.New("client hello read")
+
+// peekServerName reads the client's ClientHello, which may span several
+// records, and returns its SNI name with a connection that replays every byte
+// read so far.
+func peekServerName(conn *bufferedConn) (string, *bufferedConn) {
+	var read bytes.Buffer
+	var serverName string
+	peek := &helloConn{Conn: conn, r: io.TeeReader(conn, &read)}
+	_ = tls.Server(peek, &tls.Config{
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			serverName = hello.ServerName
+			return nil, errHelloRead
+		},
+	}).Handshake()
+	return serverName, &bufferedConn{Conn: conn, r: bufio.NewReader(io.MultiReader(&read, conn))}
+}
+
+// helloConn reads through r and drops writes, so parsing a ClientHello never
+// answers the client.
+type helloConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *helloConn) Read(b []byte) (int, error)  { return c.r.Read(b) }
+func (c *helloConn) Write(b []byte) (int, error) { return len(b), nil }
