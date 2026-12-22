@@ -45,7 +45,7 @@ func newMirrorRoundTripper(base *http.Transport, fallback http.RoundTripper, dia
 }
 
 func (m *mirrorRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	hello := clientHello(req)
+	hello := recordedHello(req)
 	if hello == nil || req.URL.Scheme != "https" {
 		return m.fallback.RoundTrip(req)
 	}
@@ -78,7 +78,7 @@ func (m *mirrorRoundTripper) transportFor(spec *utls.ClientHelloSpec) *http.Tran
 	return t
 }
 
-func clientHello(req *http.Request) []byte {
+func recordedHello(req *http.Request) []byte {
 	ctx := martian.NewContext(req)
 	if ctx == nil || ctx.Session() == nil {
 		return nil
