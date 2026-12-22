@@ -106,7 +106,10 @@ func mirrorSpec(hello []byte) (*utls.ClientHelloSpec, error) {
 // pairHybridShare makes sure a hybrid key share comes with an X25519 share
 // ahead of any other plain one. utls finishes a hybrid exchange with the first
 // plain share's key, so a hello such as Go's, which offers the hybrid group
-// and P-384, fails the handshake when the server picks the hybrid group.
+// and P-384, fails the handshake when the server picks the hybrid group. utls
+// keeps the private key of one plain share only, so the other plain shares are
+// dropped; a server that wants one of those groups asks for it with a
+// HelloRetryRequest.
 func pairHybridShare(spec *utls.ClientHelloSpec) {
 	hasX25519 := false
 	for _, ext := range spec.Extensions {
@@ -143,6 +146,10 @@ func pairHybridShare(spec *utls.ClientHelloSpec) {
 			at = plain
 		}
 		ks.KeyShares = slices.Insert(ks.KeyShares, at, utls.KeyShare{Group: utls.X25519})
+		ks.KeyShares = slices.DeleteFunc(ks.KeyShares, func(s utls.KeyShare) bool {
+			return s.Group != utls.X25519 && s.Group != utls.X25519MLKEM768 &&
+				s.Group != utls.X25519Kyber768Draft00 && uint16(s.Group)&0x0f0f != 0x0a0a
+		})
 		return
 	}
 }

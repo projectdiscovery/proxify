@@ -255,3 +255,73 @@ func TestMirrorSpecKeepsKeyShares(t *testing.T) {
 		t.Errorf("Firefox 120 key shares = %v", got)
 	}
 }
+
+// A server that only accepts P-384 asks for it with a HelloRetryRequest, and
+// the mirrored Go hello still completes the handshake.
+func TestMirrorGoClientHelloP384Server(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv.TLS = &tls.Config{CurvePreferences: []tls.CurveID{tls.CurveP384}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	d := newTestDialer(t, nil)
+
+	spec, err := mirrorSpec(goHello(t, &tls.Config{ServerName: "localhost"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := impersonate.Identity(*spec)
+	conn, err := d.DialTLSWithConfigImpersonate(context.Background(), "tcp", srv.Listener.Addr().String(),
+		&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}}, impersonate.Custom, &identity)
+	if err != nil {
+		t.Fatalf("dial with a mirrored Go hello to a P-384 server: %v", err)
+	}
+	_ = conn.Close()
+}
+
+func TestPairHybridShare(t *testing.T) {
+	const grease = utls.CurveID(0x0a0a)
+	for _, tt := range []struct {
+		name   string
+		curves []utls.CurveID
+		shares []utls.CurveID
+		want   []utls.CurveID
+	}{
+		{"hybrid and P-384", []utls.CurveID{utls.X25519MLKEM768, utls.CurveP384, utls.X25519},
+			[]utls.CurveID{utls.X25519MLKEM768, utls.CurveP384},
+			[]utls.CurveID{utls.X25519MLKEM768, utls.X25519}},
+		{"P-256 ahead of the hybrid", []utls.CurveID{utls.X25519MLKEM768, utls.CurveP256, utls.X25519},
+			[]utls.CurveID{utls.CurveP256, utls.X25519MLKEM768},
+			[]utls.CurveID{utls.X25519, utls.X25519MLKEM768}},
+		{"legacy hybrid with GREASE", []utls.CurveID{utls.X25519Kyber768Draft00, utls.CurveP256, utls.X25519},
+			[]utls.CurveID{grease, utls.X25519Kyber768Draft00, utls.CurveP256},
+			[]utls.CurveID{grease, utls.X25519Kyber768Draft00, utls.X25519}},
+		{"hybrid alone", []utls.CurveID{utls.X25519MLKEM768, utls.X25519},
+			[]utls.CurveID{utls.X25519MLKEM768},
+			[]utls.CurveID{utls.X25519MLKEM768, utls.X25519}},
+		{"already paired", []utls.CurveID{utls.X25519MLKEM768, utls.X25519, utls.CurveP256},
+			[]utls.CurveID{utls.X25519MLKEM768, utls.X25519, utls.CurveP256},
+			[]utls.CurveID{utls.X25519MLKEM768, utls.X25519, utls.CurveP256}},
+		{"X25519 not offered", []utls.CurveID{utls.X25519MLKEM768, utls.CurveP384},
+			[]utls.CurveID{utls.X25519MLKEM768, utls.CurveP384},
+			[]utls.CurveID{utls.X25519MLKEM768, utls.CurveP384}},
+		{"no hybrid", []utls.CurveID{utls.CurveP256, utls.X25519},
+			[]utls.CurveID{utls.CurveP256},
+			[]utls.CurveID{utls.CurveP256}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ks := &utls.KeyShareExtension{}
+			for _, g := range tt.shares {
+				ks.KeyShares = append(ks.KeyShares, utls.KeyShare{Group: g})
+			}
+			spec := &utls.ClientHelloSpec{Extensions: []utls.TLSExtension{&utls.SupportedCurvesExtension{Curves: tt.curves}, ks}}
+			pairHybridShare(spec)
+			var got []utls.CurveID
+			for _, s := range ks.KeyShares {
+				got = append(got, s.Group)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("key shares = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
