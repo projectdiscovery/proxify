@@ -21,6 +21,7 @@ import (
 
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
+	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/martian/v3"
 	martianlog "github.com/projectdiscovery/martian/v3/log"
@@ -670,7 +671,8 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 		}
 		roundtrip.TLSClientConfig.Certificates = []tls.Certificate{cert}
 	}
-	if p.options.TLSImpersonate != "" {
+	mirror := isMirror(p.options.TLSImpersonate)
+	if p.options.TLSImpersonate != "" && !mirror {
 		strategy, identity, err := parseImpersonate(p.options.TLSImpersonate)
 		if err != nil {
 			return nil, err
@@ -691,16 +693,24 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	// Clone has already advertised h2 via ALPN in the copied TLS config
 	h1.TLSClientConfig.NextProtos = nil
 	rt := &hopByHopRoundTripper{h2: roundtrip, h1: h1}
-	if p.upstreams == nil {
-		return rt, nil
+	var next http.RoundTripper = rt
+	if p.upstreams != nil {
+		// An HTTP/2 connection carries many requests, so the upstream proxy is
+		// picked per request, and each one gets its own connection pool.
+		perUpstream := make(map[string]*hopByHopRoundTripper, len(p.upstreams.names))
+		for _, name := range p.upstreams.names {
+			perUpstream[name] = &hopByHopRoundTripper{h2: pinUpstream(roundtrip, name), h1: pinUpstream(h1, name)}
+		}
+		next = &upstreamRoundTripper{next: p.upstreams.next, transports: perUpstream}
 	}
-	// An HTTP/2 connection carries many requests, so the upstream proxy is
-	// picked per request, and each one gets its own connection pool.
-	perUpstream := make(map[string]*hopByHopRoundTripper, len(p.upstreams.names))
-	for _, name := range p.upstreams.names {
-		perUpstream[name] = &hopByHopRoundTripper{h2: pinUpstream(roundtrip, name), h1: pinUpstream(h1, name)}
+	if !mirror {
+		return next, nil
 	}
-	return &upstreamRoundTripper{next: p.upstreams.next, transports: perUpstream}, nil
+	base := h1.Clone()
+	base.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	return newMirrorRoundTripper(base, next, func(ctx context.Context, network, addr string, config *tls.Config, identity *impersonate.Identity) (net.Conn, error) {
+		return p.Dialer.DialTLSWithConfigImpersonate(ctx, network, addr, config, impersonate.Custom, identity)
+	})
 }
 
 // pinUpstream returns a copy of t whose connections all go through the named

@@ -119,7 +119,7 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringSliceVarP(&options.UpstreamHTTPProxies, "http-proxy", "hp", nil, "Upstream HTTP Proxies (eg http://proxy-ip:proxy-port)", goflags.NormalizedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.UpstreamSOCKS5Proxies, "socks5-proxy", "sp", nil, "Upstream SOCKS5 Proxies (eg socks5://proxy-ip:proxy-port)", goflags.NormalizedStringSliceOptions),
 		flagSet.IntVar(&options.UpstreamProxyRequestsNumber, "c", 1, "Number of requests before switching to the next upstream proxy"),
-		flagSet.StringVarP(&options.TLSImpersonate, "tls-impersonate", "tlsi", "", "TLS client hello sent to upstream servers (chrome, random, or ja3 full string)"),
+		flagSet.StringVarP(&options.TLSImpersonate, "tls-impersonate", "tlsi", "", "TLS client hello sent to upstream servers (chrome, random, mirror, or ja3 full string)"),
 		flagSet.StringVar(&options.ClientCert, "client-cert", "", "PEM client certificate presented to upstream servers that require mutual TLS"),
 		flagSet.StringVar(&options.ClientKey, "client-key", "", "PEM private key for -client-cert"),
 	)

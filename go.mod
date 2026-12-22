@@ -7,6 +7,7 @@ require (
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2
 	github.com/elastic/go-elasticsearch/v8 v8.19.7
 	github.com/goccy/go-yaml v1.11.3
+	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/miekg/dns v1.1.72
 	github.com/pkg/errors v0.9.1
 	github.com/projectdiscovery/dsl v0.9.7
@@ -14,7 +15,7 @@ require (
 	github.com/projectdiscovery/goflags v0.2.5
 	github.com/projectdiscovery/gologger v1.1.77
 	github.com/projectdiscovery/govaluate v0.0.0-20261208164851-3660bd5ec956
-	github.com/projectdiscovery/martian/v3 v3.0.0-20261207133524-8df293225430
+	github.com/projectdiscovery/martian/v3 v3.0.0-20261221164113-7115a6496db0
 	github.com/projectdiscovery/roundrobin v0.0.8
 	github.com/projectdiscovery/tinydns v0.0.113
 	github.com/projectdiscovery/utils v0.11.17
@@ -121,7 +122,7 @@ require (
 	github.com/projectdiscovery/networkpolicy v0.1.60 // indirect
 	github.com/projectdiscovery/retryabledns v1.1.0 // indirect
 	github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9 // indirect
-	github.com/refraction-networking/utls v1.8.2 // indirect
+	github.com/refraction-networking/utls v1.8.2
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/saintfish/chardet v0.0.0-20230101081208-5e3ef4b5456d // indirect
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
