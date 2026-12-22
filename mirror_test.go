@@ -2,14 +2,17 @@ package proxify
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
 	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/proxify/pkg/logger/elastic"
 	"github.com/projectdiscovery/proxify/pkg/logger/kafka"
@@ -185,5 +188,70 @@ func TestTLSImpersonateMirror(t *testing.T) {
 	get(t, tls.Client(plain, &tls.Config{InsecureSkipVerify: true}), host)
 	if slices.Equal(lastHello().CipherSuites, want.CipherSuites) {
 		t.Error("a second client was sent upstream with the first client's fingerprint")
+	}
+}
+
+// goHello returns the ClientHello record Go's own TLS client sends.
+func goHello(t *testing.T, cfg *tls.Config) []byte {
+	t.Helper()
+	c, s := net.Pipe()
+	defer func() { _ = c.Close() }()
+	defer func() { _ = s.Close() }()
+	go func() { _ = tls.Client(c, cfg).Handshake() }()
+	hdr := make([]byte, 5)
+	if _, err := io.ReadFull(s, hdr); err != nil {
+		t.Fatal(err)
+	}
+	body := make([]byte, int(hdr[3])<<8|int(hdr[4]))
+	if _, err := io.ReadFull(s, body); err != nil {
+		t.Fatal(err)
+	}
+	return append(hdr, body...)
+}
+
+// Go offers the hybrid key share with P-384 and no X25519 share. Mirroring
+// that hello has to complete the handshake when the server picks the hybrid
+// group, which Go's own server does.
+func TestMirrorGoClientHello(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	t.Cleanup(srv.Close)
+	d := newTestDialer(t, nil)
+
+	spec, err := mirrorSpec(goHello(t, &tls.Config{ServerName: "localhost"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := impersonate.Identity(*spec)
+	conn, err := d.DialTLSWithConfigImpersonate(context.Background(), "tcp", srv.Listener.Addr().String(),
+		&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}}, impersonate.Custom, &identity)
+	if err != nil {
+		t.Fatalf("dial with a mirrored Go hello: %v", err)
+	}
+	_ = conn.Close()
+}
+
+// Hellos that already pair the hybrid share with X25519 keep their shares.
+func TestMirrorSpecKeepsKeyShares(t *testing.T) {
+	groups := func(id utls.ClientHelloID) []utls.CurveID {
+		spec, err := mirrorSpec(helloRecord(t, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ext := range spec.Extensions {
+			if ks, ok := ext.(*utls.KeyShareExtension); ok {
+				var g []utls.CurveID
+				for _, s := range ks.KeyShares {
+					g = append(g, s.Group)
+				}
+				return g
+			}
+		}
+		return nil
+	}
+	if got := groups(utls.HelloChrome_133); len(got) != 3 || got[1] != utls.X25519MLKEM768 || got[2] != utls.X25519 {
+		t.Errorf("Chrome 133 key shares = %v", got)
+	}
+	if got := groups(utls.HelloFirefox_120); len(got) != 2 || got[0] != utls.X25519 {
+		t.Errorf("Firefox 120 key shares = %v", got)
 	}
 }

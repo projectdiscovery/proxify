@@ -99,7 +99,52 @@ func mirrorSpec(hello []byte) (*utls.ClientHelloSpec, error) {
 			ech.EncapsulatedKey = nil
 		}
 	}
+	pairHybridShare(spec)
 	return spec, nil
+}
+
+// pairHybridShare makes sure a hybrid key share comes with an X25519 share
+// ahead of any other plain one. utls finishes a hybrid exchange with the first
+// plain share's key, so a hello such as Go's, which offers the hybrid group
+// and P-384, fails the handshake when the server picks the hybrid group.
+func pairHybridShare(spec *utls.ClientHelloSpec) {
+	hasX25519 := false
+	for _, ext := range spec.Extensions {
+		if sc, ok := ext.(*utls.SupportedCurvesExtension); ok {
+			hasX25519 = slices.Contains(sc.Curves, utls.X25519)
+		}
+	}
+	if !hasX25519 {
+		return
+	}
+	for _, ext := range spec.Extensions {
+		ks, ok := ext.(*utls.KeyShareExtension)
+		if !ok {
+			continue
+		}
+		hybrid, plain := -1, -1
+		for i, s := range ks.KeyShares {
+			switch {
+			case s.Group == utls.X25519MLKEM768 || s.Group == utls.X25519Kyber768Draft00:
+				if hybrid < 0 {
+					hybrid = i
+				}
+			case uint16(s.Group)&0x0f0f == 0x0a0a:
+				// GREASE share
+			case plain < 0:
+				plain = i
+			}
+		}
+		if hybrid < 0 || (plain >= 0 && ks.KeyShares[plain].Group == utls.X25519) {
+			return
+		}
+		at := hybrid + 1
+		if plain >= 0 && plain < hybrid {
+			at = plain
+		}
+		ks.KeyShares = slices.Insert(ks.KeyShares, at, utls.KeyShare{Group: utls.X25519})
+		return
+	}
 }
 
 // fingerprintKey identifies a ClientHello by what it offers, ignoring the
