@@ -263,8 +263,8 @@ github.com/projectdiscovery/tinydns v0.0.113 h1:n9P/EsNOY9cMQnjWb+e7ntu7pTgeG7IO
 github.com/projectdiscovery/tinydns v0.0.113/go.mod h1:qK+1159IM9BvWBDSDc7zxlA1FFAmUFN4m7IELJ9mPcM=
 github.com/projectdiscovery/utils v0.11.17 h1:hqV2VWFQgKpZpiocxaeKSpi1P5Sxe/eWoerjnrylbuE=
 github.com/projectdiscovery/utils v0.11.17/go.mod h1:V7mzVw7HPp6VmF/rlykWsSaW4T2HPBUfn8rdFJIfssY=
-github.com/projectdiscovery/wappalyzergo v0.3.13 h1:z1/0K84acqDhGu2IkN7iuEyrycXAR9aRUvMxBIgPkZ8=
-github.com/projectdiscovery/wappalyzergo v0.3.13/go.mod h1:2zwyNUHtc/iyrgZ61P+8NvoPn6GHEOdKA7YrfOtT4XA=
+github.com/projectdiscovery/wappalyzergo v0.3.15 h1:zWw6Mjrktz5z0x7q5r/4j/RYNRLzgTvaWo6oJa+t3Jg=
+github.com/projectdiscovery/wappalyzergo v0.3.15/go.mod h1:P7kKmND1xcKdsM3SBkuV+DwFlS5eZl7tHExBF7HhMX0=
 github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
 github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9 h1:bsUq1dX0N8AOIL7EB/X911+m4EHsnWEHeJ0c+3TTBrg=
 github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9/go.mod h1:bCqnVzQkZxMG4s8nGwiZ5l3QUCyqpo9Y+/ZMZ9VjZe4=
