@@ -39,6 +39,9 @@ func (m *Method) updateParameters(params []*Parameter) {
 	for _, param := range params {
 		known := findParameter(m.Parameters, param)
 		param.Required = known != nil && known.Required
+		if known != nil {
+			mergeProperties(param.Schema, known.Schema)
+		}
 	}
 	for _, known := range m.Parameters {
 		if findParameter(params, known) == nil {
@@ -47,4 +50,17 @@ func (m *Method) updateParameters(params []*Parameter) {
 		}
 	}
 	m.Parameters = params
+}
+
+// mergeProperties adds the object properties of an earlier schema that the
+// newer schema of the same parameter lacks.
+func mergeProperties(schema, earlier *Schema) {
+	if schema == nil || earlier == nil || schema.Type != "object" || earlier.Type != "object" {
+		return
+	}
+	for key, value := range earlier.Properties {
+		if _, ok := schema.Properties[key]; !ok {
+			schema.Properties[key] = value
+		}
+	}
 }
