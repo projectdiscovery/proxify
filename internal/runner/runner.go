@@ -43,6 +43,7 @@ func NewRunner(options *Options) (*Runner, error) {
 		OutputDirectory:             options.OutputDirectory,
 		OutputHar:                   options.OutputHar,
 		RequestDSL:                  options.RequestDSL,
+		RequestBlockDSL:             options.RequestBlockDSL,
 		ResponseDSL:                 options.ResponseDSL,
 		UpstreamHTTPProxies:         options.UpstreamHTTPProxies,
 		UpstreamSOCKS5Proxies:       options.UpstreamSOCKS5Proxies,
@@ -91,7 +92,7 @@ func (r *Runner) validateExpressions(expressionsGroups ...[]string) error {
 // Run polling and notification
 func (r *Runner) Run() error {
 
-	if err := r.validateExpressions(r.options.RequestDSL, r.options.ResponseDSL, r.options.RequestMatchReplaceDSL, r.options.ResponseMatchReplaceDSL); err != nil {
+	if err := r.validateExpressions(r.options.RequestDSL, r.options.RequestBlockDSL, r.options.ResponseDSL, r.options.RequestMatchReplaceDSL, r.options.ResponseMatchReplaceDSL); err != nil {
 		return err
 	}
 

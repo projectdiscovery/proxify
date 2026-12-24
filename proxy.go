@@ -61,6 +61,7 @@ type Options struct {
 	OutputFormat                string
 	OutputHar                   string
 	RequestDSL                  []string
+	RequestBlockDSL             []string
 	ResponseDSL                 []string
 	UpstreamHTTPProxies         []string
 	UpstreamSOCKS5Proxies       []string
@@ -279,6 +280,12 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 
 	ctx.Set("user-data", userData)
 
+	// CONNECT is left alone so a rule decides on the requests inside the tunnel.
+	if req.Method != http.MethodConnect && p.blocks(req) {
+		ctx.SkipRoundTrip()
+		ctx.Set(blockedKey, true)
+	}
+
 	// perform match and replace
 	if len(p.options.RequestMatchReplaceDSL) != 0 {
 		_ = p.MatchReplaceRequest(req)
@@ -315,6 +322,10 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 	// If callbacks are given use them (for library use cases)
 	if p.options.OnResponseCallback != nil {
 		return p.options.OnResponseCallback(resp, ctx)
+	}
+
+	if blocked, _ := ctx.Get(blockedKey); blocked == true {
+		blockResponse(resp)
 	}
 
 	// The body of an upgrade response is the live connection: reading it for
@@ -454,19 +465,62 @@ func MatchRequestDSL(req *http.Request, exprs []string) (bool, error) {
 		return false, err
 	}
 	for _, expr := range exprs {
-		v, err := dsl.EvalExpr(expr, m)
-		if err != nil {
+		matched, err := evalBoolDSL(expr, m)
+		if err != nil || !matched {
 			return false, err
-		}
-		matched, ok := v.(bool)
-		if !ok {
-			return false, fmt.Errorf("%q returned %T, expected a boolean", expr, v)
-		}
-		if !matched {
-			return false, nil
 		}
 	}
 	return true, nil
+}
+
+func evalBoolDSL(expr string, m map[string]interface{}) (bool, error) {
+	v, err := dsl.EvalExpr(expr, m)
+	if err != nil {
+		return false, err
+	}
+	matched, ok := v.(bool)
+	if !ok {
+		return false, fmt.Errorf("%q returned %T, expected a boolean", expr, v)
+	}
+	return matched, nil
+}
+
+const blockedKey = "proxify-blocked"
+
+// blocks reports whether req matches any -request-block-dsl expression. An
+// expression that cannot be evaluated does not block, like the filter DSL.
+func (p *Proxy) blocks(req *http.Request) bool {
+	if len(p.options.RequestBlockDSL) == 0 {
+		return false
+	}
+	m, err := util.HTTPRequestToMap(req)
+	if err != nil {
+		gologger.Warning().Msgf("Could not evaluate request block dsl: %s\n", err)
+		return false
+	}
+	for _, expr := range p.options.RequestBlockDSL {
+		matched, err := evalBoolDSL(expr, m)
+		if err != nil {
+			gologger.Warning().Msgf("Could not evaluate request block dsl: %s\n", err)
+			continue
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+// blockResponse turns the empty response martian returns for a skipped round
+// trip into the answer for a blocked request.
+func blockResponse(resp *http.Response) {
+	const body = "Blocked by proxify\n"
+	resp.StatusCode = http.StatusForbidden
+	resp.Status = "403 Forbidden"
+	resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	resp.ContentLength = int64(len(body))
+	resp.Body = io.NopCloser(strings.NewReader(body))
 }
 
 // MatchReplaceRequest strings or regex

@@ -44,6 +44,7 @@ type Options struct {
 	DNSFallbackResolver         string              // Listen DNS Ip and port (ip:port)
 	NoColor                     bool                // No Color
 	RequestDSL                  goflags.StringSlice // Request Filter DSL
+	RequestBlockDSL             goflags.StringSlice // Request Block DSL
 	RequestMatchReplaceDSL      goflags.StringSlice // Request Match-Replace DSL
 	ResponseDSL                 goflags.StringSlice // Response Filter DSL
 	ResponseMatchReplaceDSL     goflags.StringSlice // Request Match-Replace DSL
@@ -100,6 +101,7 @@ func ParseOptions() (*Options, error) {
 
 	flagSet.CreateGroup("filter", "Filter",
 		flagSet.StringSliceVarP(&options.RequestDSL, "request-dsl", "req-fd", nil, "Request Filter DSL", goflags.StringSliceOptions),
+		flagSet.StringSliceVarP(&options.RequestBlockDSL, "request-block-dsl", "req-bd", nil, "Answer requests matching any of these DSL expressions with 403 without contacting the server", goflags.StringSliceOptions),
 		flagSet.StringSliceVarP(&options.ResponseDSL, "response-dsl", "resp-fd", nil, "Response Filter DSL", goflags.StringSliceOptions),
 		flagSet.StringSliceVarP(&options.RequestMatchReplaceDSL, "request-match-replace-dsl", "req-mrd", nil, "Request Match-Replace DSL", goflags.StringSliceOptions),
 		flagSet.StringSliceVarP(&options.ResponseMatchReplaceDSL, "response-match-replace-dsl", "resp-mrd", nil, "Response Match-Replace DSL", goflags.StringSliceOptions),
