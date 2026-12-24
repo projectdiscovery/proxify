@@ -319,13 +319,13 @@ func (p *Proxy) ModifyResponse(resp *http.Response) error {
 		resp.Header.Del("Content-Length")
 	}
 
+	if blocked, _ := ctx.Get(blockedKey); blocked == true {
+		blockResponse(resp)
+	}
+
 	// If callbacks are given use them (for library use cases)
 	if p.options.OnResponseCallback != nil {
 		return p.options.OnResponseCallback(resp, ctx)
-	}
-
-	if blocked, _ := ctx.Get(blockedKey); blocked == true {
-		blockResponse(resp)
 	}
 
 	// The body of an upgrade response is the live connection: reading it for

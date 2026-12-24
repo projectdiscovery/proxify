@@ -18,6 +18,15 @@ import (
 )
 
 func TestRequestBlockDSL(t *testing.T) {
+	testRequestBlockDSL(t, nil)
+}
+
+// A library response callback must still see the 403, not martian's empty 200.
+func TestRequestBlockDSLResponseCallback(t *testing.T) {
+	testRequestBlockDSL(t, func(*http.Response, *martian.Context) error { return nil })
+}
+
+func testRequestBlockDSL(t *testing.T, onResponse OnResponseFunc) {
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -27,7 +36,7 @@ func TestRequestBlockDSL(t *testing.T) {
 
 	l := logger.NewLogger(&logger.OptionsLogger{Elastic: &elastic.Options{}, Kafka: &kafka.Options{}, Verbosity: types.VerbositySilent})
 	defer l.Close()
-	p := &Proxy{options: &Options{RequestBlockDSL: []string{"contains(path, '/ads')", "method == 'DELETE'"}}, logger: l}
+	p := &Proxy{options: &Options{RequestBlockDSL: []string{"contains(path, '/ads')", "method == 'DELETE'"}, OnResponseCallback: onResponse}, logger: l}
 	hp := martian.NewProxy()
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
