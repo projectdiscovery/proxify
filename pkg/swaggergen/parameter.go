@@ -40,3 +40,13 @@ func NewParameters(req *http.Request) []*Parameter {
 	}
 	return params
 }
+
+// findParameter returns the parameter with the same name and location, or nil
+func findParameter(params []*Parameter, wanted *Parameter) *Parameter {
+	for _, param := range params {
+		if param.Name == wanted.Name && param.In == wanted.In {
+			return param
+		}
+	}
+	return nil
+}
