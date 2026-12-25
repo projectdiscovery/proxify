@@ -1,6 +1,7 @@
 package har
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -79,6 +80,53 @@ func TestAppend(t *testing.T) {
 	require.Len(t, resultHar.Log.Entries, 2)
 	require.Equal(t, "https://example.com/1", resultHar.Log.Entries[0].Request.URL)
 	require.Equal(t, "https://example.com/2", resultHar.Log.Entries[1].Request.URL)
+}
+
+func TestAppendKeepsWrittenEntries(t *testing.T) {
+	tempFilePath := filepath.Join(t.TempDir(), "test.har")
+
+	writer, err := newWriter(tempFilePath)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, writer.f.Close())
+	}()
+
+	newHAR := func(urls ...string) *har.HAR {
+		log := &har.Log{Version: "1.2", Creator: &har.Creator{Name: "proxify", Version: "1.0"}}
+		for _, url := range urls {
+			log.Entries = append(log.Entries, &har.Entry{Request: &har.Request{URL: url}})
+		}
+		return &har.HAR{Log: log}
+	}
+
+	require.NoError(t, writer.append(newHAR("https://example.com/1")))
+
+	// Mark the entry on disk with a field that har.Entry doesn't have: decoding
+	// and rewriting the file would drop it
+	written, err := os.ReadFile(tempFilePath)
+	require.NoError(t, err)
+	marked := bytes.Replace(written, []byte(`"_id": "",`), []byte(`"_id": "", "_mark": true,`), 1)
+	require.NotEqual(t, string(written), string(marked))
+	require.NoError(t, os.WriteFile(tempFilePath, marked, 0o644))
+
+	require.NoError(t, writer.append(newHAR("https://example.com/2?a=1&b=2", "https://example.com/3")))
+	require.NoError(t, writer.append(newHAR("https://example.com/4")))
+
+	got, err := os.ReadFile(tempFilePath)
+	require.NoError(t, err)
+	require.Contains(t, string(got), `"_mark": true`, "entries already written were rewritten")
+
+	// Apart from the mark, the file is the same as if it had been written at once
+	var want bytes.Buffer
+	encoder := json.NewEncoder(&want)
+	encoder.SetIndent("", "  ")
+	require.NoError(t, encoder.Encode(newHAR(
+		"https://example.com/1",
+		"https://example.com/2?a=1&b=2",
+		"https://example.com/3",
+		"https://example.com/4",
+	)))
+	require.Equal(t, want.String(), string(bytes.Replace(got, []byte(` "_mark": true,`), nil, 1)))
 }
 
 func TestLoggerLifecycle(t *testing.T) {

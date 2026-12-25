@@ -1,10 +1,12 @@
 package har
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +15,10 @@ import (
 )
 
 const FlushInterval = 10 * time.Second
+
+// entriesEnd closes the entries array, the log and the HAR object, exactly as
+// the two-space indented json.Encoder used by append and rewriteFile does.
+const entriesEnd = "\n    ]\n  }\n}\n"
 
 type Writer struct {
 	f     *os.File
@@ -140,76 +146,26 @@ func (w *Writer) appendEntries(entries []*har.Entry) error {
 	}
 	lastBytes = lastBytes[:n]
 
-	// Find the position of the last "]" before the final "}"
-	// This is where we need to insert new entries
-	content := string(lastBytes)
-	lastEntryEnd := -1
-
-	// Look for the pattern "]\n}" which indicates end of entries array
-	for i := len(content) - 3; i >= 0; i-- {
-		if i+2 < len(content) && content[i:i+3] == "]\n}" {
-			lastEntryEnd = i
-			break
-		}
-	}
-
-	// If we can't find the pattern, fall back to rewriting the whole file
-	if lastEntryEnd == -1 {
+	// If the file doesn't end as expected, fall back to rewriting the whole file
+	if !strings.HasSuffix(string(lastBytes), entriesEnd) {
 		return w.rewriteFile(entries)
 	}
 
-	// Calculate the actual position in the file where we need to truncate
-	truncatePos := seekPos + int64(lastEntryEnd)
-
-	// Truncate the file at the position before the closing "]\n}"
-	if err := w.f.Truncate(truncatePos); err != nil {
-		return err
-	}
-
-	// Seek to the truncation point
-	if _, err := w.f.Seek(truncatePos, io.SeekStart); err != nil {
-		return err
-	}
-
-	// Write comma and newline if there were existing entries
-	if truncatePos > 0 {
-		if _, err := w.f.WriteString(",\n"); err != nil {
-			return err
-		}
-	}
-
-	// Write each new entry with proper formatting
-	for i, entry := range entries {
-		if i > 0 {
-			if _, err := w.f.WriteString(",\n"); err != nil {
-				return err
-			}
-		}
-
-		// Marshal the entry with proper indentation
-		entryBytes, err := json.MarshalIndent(entry, "    ", "  ")
+	// Encode everything first, so that a failure leaves the file untouched
+	var buf bytes.Buffer
+	for _, entry := range entries {
+		entryBytes, err := json.MarshalIndent(entry, "      ", "  ")
 		if err != nil {
 			return err
 		}
-
-		// Adjust indentation to match HAR file format
-		entryStr := string(entryBytes)
-		// Replace the first 4 spaces with 2 spaces to match the entries array indentation
-		if len(entryStr) > 4 && entryStr[:4] == "    " {
-			entryStr = "  " + entryStr[4:]
-		}
-
-		if _, err := w.f.WriteString(entryStr); err != nil {
-			return err
-		}
+		buf.WriteString(",\n      ")
+		buf.Write(entryBytes)
 	}
+	buf.WriteString(entriesEnd)
 
-	// Write the closing brackets
-	if _, err := w.f.WriteString("\n  ]\n}"); err != nil {
-		return err
-	}
-
-	return nil
+	// Overwrite the closing brackets with the new entries and close it again
+	_, err = w.f.WriteAt(buf.Bytes(), fileInfo.Size()-int64(len(entriesEnd)))
+	return err
 }
 
 func (w *Writer) rewriteFile(entries []*har.Entry) error {
