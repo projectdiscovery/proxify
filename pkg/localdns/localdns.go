@@ -57,6 +57,19 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 		_ = w.WriteMsg(reply)
 		return
 	}
+	if reply := aReply(s.records, req); reply != nil {
+		_ = w.WriteMsg(reply)
+		return
+	}
+	if len(req.Question) == 1 && req.Question[0].Qtype == dns.TypeAAAA {
+		if _, ok := s.records[strings.ToLower(strings.TrimSuffix(req.Question[0].Name, "."))]; ok {
+			reply := new(dns.Msg)
+			reply.SetReply(req)
+			reply.Authoritative = true
+			_ = w.WriteMsg(reply)
+			return
+		}
+	}
 	s.tiny.ServeDNS(w, req)
 }
 
@@ -83,7 +96,14 @@ func parseMapping(dnsMap string) map[string]*tinydns.DnsRecord {
 			continue
 		}
 		domain, address, ok := strings.Cut(dnsitem, ":")
-		domain, address = strings.TrimSpace(domain), strings.TrimSpace(address)
+		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+		address = strings.TrimSpace(address)
+		if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+			inner := address[1 : len(address)-1]
+			if parsed := net.ParseIP(inner); parsed != nil && parsed.To4() == nil {
+				address = inner
+			}
+		}
 		ip := net.ParseIP(address)
 		if !ok || domain == "" || ip == nil {
 			gologger.Warning().Msgf("Skipping invalid dns mapping %q, expected domain:ip\n", dnsitem)
@@ -116,6 +136,31 @@ func aRecords(records map[string]*tinydns.DnsRecord) map[string]*tinydns.DnsReco
 	return aOnly
 }
 
+// aReply answers an A query for a mapped domain case-insensitively while
+// preserving the original question name casing. For an IPv6-only mapped domain,
+// record.A is empty so it returns an authoritative empty NOERROR reply instead
+// of forwarding upstream.
+func aReply(records map[string]*tinydns.DnsRecord, req *dns.Msg) *dns.Msg {
+	if len(req.Question) != 1 || req.Question[0].Qtype != dns.TypeA {
+		return nil
+	}
+	question := req.Question[0]
+	record, ok := records[strings.ToLower(strings.TrimSuffix(question.Name, "."))]
+	if !ok {
+		return nil
+	}
+	reply := new(dns.Msg)
+	reply.SetReply(req)
+	reply.Authoritative = true
+	for _, address := range record.A {
+		reply.Answer = append(reply.Answer, &dns.A{
+			Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 3600},
+			A:   net.ParseIP(address).To4(),
+		})
+	}
+	return reply
+}
+
 // aaaaReply answers an AAAA query for a mapped domain, or returns nil when
 // the request should be handled by tinydns.
 func aaaaReply(records map[string]*tinydns.DnsRecord, req *dns.Msg) *dns.Msg {
@@ -123,7 +168,7 @@ func aaaaReply(records map[string]*tinydns.DnsRecord, req *dns.Msg) *dns.Msg {
 		return nil
 	}
 	question := req.Question[0]
-	record, ok := records[strings.TrimSuffix(question.Name, ".")]
+	record, ok := records[strings.ToLower(strings.TrimSuffix(question.Name, "."))]
 	if !ok || len(record.AAAA) == 0 {
 		return nil
 	}
