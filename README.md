@@ -81,6 +81,7 @@ UPDATE:
 
 FILTER:
    -req-fd, -request-dsl string[]                   Request Filter DSL
+   -req-bd, -request-block-dsl string[]             Answer requests matching any of these DSL expressions with 403 without contacting the server
    -resp-fd, -response-dsl string[]                 Response Filter DSL
    -req-mrd, -request-match-replace-dsl string[]    Request Match-Replace DSL
    -resp-mrd, -response-match-replace-dsl string[]  Response Match-Replace DSL
@@ -259,6 +260,14 @@ If the request or response match the filters the dump is tagged with `.match.txt
 
 ```shell
 proxify -request-dsl "contains(request,'firefox')" -response-dsl "contains(response, md5('test'))"
+```
+
+### Block requests with DSL
+
+Requests that match any `-request-block-dsl` expression get a `403 Forbidden` from proxify and never reach the server. They are still logged. Rules apply to intercepted requests, so HTTPS hosts sent through `-passthrough` are not checked.
+
+```shell
+proxify -request-block-dsl "contains(host, 'tracker.')" -request-block-dsl "method == 'DELETE'"
 ```
 
 ### Match and Replace on the fly
