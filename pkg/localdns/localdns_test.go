@@ -159,3 +159,104 @@ func TestServeDNSIPv6OnlyDoesNotForwardA(t *testing.T) {
 		t.Errorf("unmapped A: answers=%v upstreamHits=%d, want forwarded once", reply.Answer, upstreamHits.Load())
 	}
 }
+
+func TestParseMappingNormalizationAndBracketedIPv6(t *testing.T) {
+	records := parseMapping("Example.COM.:192.0.2.1,V6.Example.COM.:[2001:db8::1],bad.example.com:[127.0.0.1]")
+	if len(records) != 2 {
+		t.Fatalf("got %d records, want 2: %v", len(records), records)
+	}
+	if got := records["example.com"].A; !reflect.DeepEqual(got, []string{"192.0.2.1"}) {
+		t.Errorf("example.com A = %v, want [192.0.2.1]", got)
+	}
+	if got := records["v6.example.com"].AAAA; !reflect.DeepEqual(got, []string{"2001:db8::1"}) {
+		t.Errorf("v6.example.com AAAA = %v, want [2001:db8::1]", got)
+	}
+	if _, ok := records["bad.example.com"]; ok {
+		t.Errorf("bracketed IPv4 address should be rejected")
+	}
+
+	// Mixed-case AAAA query matches canonical key and preserves question name casing in reply.
+	req := new(dns.Msg)
+	req.SetQuestion("V6.EXAMPLE.COM.", dns.TypeAAAA)
+	reply := aaaaReply(records, req)
+	if reply == nil || len(reply.Answer) != 1 {
+		t.Fatalf("mixed-case AAAA reply = %v", reply)
+	}
+	if reply.Answer[0].Header().Name != "V6.EXAMPLE.COM." {
+		t.Errorf("reply name = %q, want %q", reply.Answer[0].Header().Name, "V6.EXAMPLE.COM.")
+	}
+}
+
+func TestServeDNSMixedCaseAAAAAndA(t *testing.T) {
+	var upstreamHits atomic.Int32
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("cannot listen for fake upstream: %v", err)
+	}
+	upstream := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+		upstreamHits.Add(1)
+		reply := new(dns.Msg)
+		reply.SetReply(req)
+		_ = w.WriteMsg(reply)
+	})}
+	started := make(chan struct{})
+	upstream.NotifyStartedFunc = func() { close(started) }
+	go func() { _ = upstream.ActivateAndServe() }()
+	<-started
+	defer func() { _ = upstream.Shutdown() }()
+
+	s, err := New("127.0.0.1:0", pc.LocalAddr().String(), "V6.Example.COM.:[2001:db8::1],v4.example.com:10.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	query := func(name string, qtype uint16) *dns.Msg {
+		req := new(dns.Msg)
+		req.SetQuestion(name, qtype)
+		w := &captureWriter{}
+		s.ServeDNS(w, req)
+		if len(w.msgs) == 0 {
+			t.Fatalf("%s %s: no reply", name, dns.TypeToString[qtype])
+		}
+		return w.msgs[0]
+	}
+
+	reply := query("V6.EXAMPLE.COM.", dns.TypeAAAA)
+	if len(reply.Answer) != 1 || reply.Answer[0].Header().Name != "V6.EXAMPLE.COM." {
+		t.Fatalf("mixed-case AAAA reply = %+v", reply.Answer)
+	}
+	if aaaa, ok := reply.Answer[0].(*dns.AAAA); !ok || !aaaa.AAAA.Equal(net.ParseIP("2001:db8::1")) {
+		t.Fatalf("mixed-case AAAA answer = %v", reply.Answer[0])
+	}
+	if n := upstreamHits.Load(); n != 0 {
+		t.Errorf("mixed-case AAAA was forwarded upstream %d times", n)
+	}
+
+	replyV6A := query("V6.EXAMPLE.COM.", dns.TypeA)
+	if !replyV6A.Authoritative || replyV6A.Rcode != dns.RcodeSuccess || len(replyV6A.Answer) != 0 {
+		t.Fatalf("mixed-case IPv6-only A reply: auth=%v rcode=%s answers=%v", replyV6A.Authoritative, dns.RcodeToString[replyV6A.Rcode], replyV6A.Answer)
+	}
+	if n := upstreamHits.Load(); n != 0 {
+		t.Errorf("mixed-case IPv6-only A was forwarded upstream %d times", n)
+	}
+
+	replyA := query("V4.EXAMPLE.COM.", dns.TypeA)
+	if len(replyA.Answer) != 1 || replyA.Answer[0].Header().Name != "V4.EXAMPLE.COM." {
+		t.Fatalf("mixed-case A reply = %+v", replyA.Answer)
+	}
+	if a, ok := replyA.Answer[0].(*dns.A); !ok || !a.A.Equal(net.ParseIP("10.0.0.1")) {
+		t.Fatalf("mixed-case A answer = %v", replyA.Answer[0])
+	}
+	if n := upstreamHits.Load(); n != 0 {
+		t.Errorf("mixed-case A was forwarded upstream %d times", n)
+	}
+
+	replyV4AAAA := query("V4.EXAMPLE.COM.", dns.TypeAAAA)
+	if !replyV4AAAA.Authoritative || replyV4AAAA.Rcode != dns.RcodeSuccess || len(replyV4AAAA.Answer) != 0 {
+		t.Fatalf("mixed-case IPv4-only AAAA reply: auth=%v rcode=%s answers=%v", replyV4AAAA.Authoritative, dns.RcodeToString[replyV4AAAA.Rcode], replyV4AAAA.Answer)
+	}
+	if n := upstreamHits.Load(); n != 0 {
+		t.Errorf("mixed-case IPv4-only AAAA was forwarded upstream %d times", n)
+	}
+}
