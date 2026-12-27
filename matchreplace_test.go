@@ -1,6 +1,7 @@
 package proxify
 
 import (
+	"bufio"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -59,4 +60,36 @@ func TestMatchReplaceKeepsContentLengthSetByRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertBody(t, req.Body, req.ContentLength, "abc")
+}
+
+// TestMatchReplaceChunkedBody checks that a rule that changes the length of a
+// chunked body rewrites the whole body, instead of leaving chunk sizes that no
+// longer fit, which cut the request body short and made the response rule fail.
+func TestMatchReplaceChunkedBody(t *testing.T) {
+	t.Run("request", func(t *testing.T) {
+		raw := "POST http://example.test/ HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\na=z\r\n2\r\nzz\r\n0\r\n\r\n"
+		req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := MatchReplaceRequest(req, []string{`replace(request, 'zzz', 'a longer value')`}); err != nil {
+			t.Fatal(err)
+		}
+		if len(req.TransferEncoding) != 0 {
+			t.Fatalf("TransferEncoding = %v, want none", req.TransferEncoding)
+		}
+		assertBody(t, req.Body, req.ContentLength, "a=a longer value")
+	})
+	t.Run("response", func(t *testing.T) {
+		raw := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nshort\r\n0\r\n\r\n"
+		resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(raw)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := &Proxy{options: &Options{ResponseMatchReplaceDSL: []string{`replace(response, 'short', 'a much longer')`}}}
+		if err := p.MatchReplaceResponse(resp); err != nil {
+			t.Fatal(err)
+		}
+		assertBody(t, resp.Body, resp.ContentLength, "a much longer")
+	})
 }
