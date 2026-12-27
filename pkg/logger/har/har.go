@@ -214,8 +214,10 @@ func (w *Writer) rewriteFile(entries []*har.Entry) error {
 func (l *Logger) Close() error {
 	close(l.done)
 	l.wg.Wait()
-	if err := l.Flush(); err != nil {
-		gologger.Error().Msgf("Could not flush HAR log on close: %s\n", err)
+	flushErr := l.Flush()
+	closeErr := l.writer.f.Close()
+	if flushErr != nil {
+		return flushErr
 	}
-	return l.writer.f.Close()
+	return closeErr
 }
