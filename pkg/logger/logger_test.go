@@ -31,6 +31,28 @@ func closeErr(t *testing.T, c io.Closer) {
 	}
 }
 
+func TestNewLoggerAllowsNilExportOptions(t *testing.T) {
+	for name, options := range map[string]*OptionsLogger{
+		"no exporters": {
+			OutputFolder: t.TempDir(),
+		},
+		"only elastic configured": {
+			OutputFolder: t.TempDir(),
+			Elastic:      &elastic.Options{},
+		},
+		"both exporters configured": {
+			OutputFolder: t.TempDir(),
+			Elastic:      &elastic.Options{},
+			Kafka:        &kafka.Options{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logger := NewLogger(options)
+			logger.Close()
+		})
+	}
+}
+
 func TestLogRequestPreservesForwardedBody(t *testing.T) {
 	for _, chunked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("chunked=%t", chunked), func(t *testing.T) {
