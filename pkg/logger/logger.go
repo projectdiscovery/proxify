@@ -76,7 +76,7 @@ func NewLogger(options *OptionsLogger) *Logger {
 		asyncqueue: make(chan logTransaction, 1000),
 		stop:       make(chan struct{}),
 	}
-	if options.Elastic.Addr != "" {
+	if options.Elastic != nil && options.Elastic.Addr != "" {
 		store, err := elastic.New(options.Elastic)
 		if err != nil {
 			gologger.Warning().Msgf("Error while creating elastic logger: %s", err)
@@ -84,7 +84,7 @@ func NewLogger(options *OptionsLogger) *Logger {
 			logger.Store = append(logger.Store, store)
 		}
 	}
-	if options.Kafka.Addr != "" {
+	if options.Kafka != nil && options.Kafka.Addr != "" {
 		kfoptions := kafka.Options{
 			Addr:  options.Kafka.Addr,
 			Topic: options.Kafka.Topic,
