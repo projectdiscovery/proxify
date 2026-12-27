@@ -395,6 +395,9 @@ func (p *Proxy) MatchReplaceRequest(req *http.Request) error {
 // MatchReplaceRequest rewrites req with match-replace DSL expressions, applied
 // in order to its dump in the "request" variable.
 func MatchReplaceRequest(req *http.Request, exprs []string) error {
+	if err := unchunkRequest(req); err != nil {
+		return err
+	}
 	// lazy mode - dump request
 	reqdump, err := httputil.DumpRequest(req, true)
 	if err != nil {
@@ -525,6 +528,9 @@ func blockResponse(resp *http.Response) {
 
 // MatchReplaceRequest strings or regex
 func (p *Proxy) MatchReplaceResponse(resp *http.Response) error {
+	if err := unchunkResponse(resp); err != nil {
+		return err
+	}
 	// lazy mode - dump request
 	respdump, err := httputil.DumpResponse(resp, true)
 	if err != nil {
