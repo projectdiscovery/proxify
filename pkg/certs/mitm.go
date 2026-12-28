@@ -21,9 +21,12 @@ var (
 	pkey *rsa.PrivateKey
 )
 
+var errExpired = errors.New("certificate has expired")
+
 const (
 	caKeyName     = "cakey.pem"
 	caCertName    = "cacert.pem"
+	commonName    = "Proxify CA"
 	bits          = 2048
 	organization  = "Proxify CA"
 	country       = "US"
@@ -71,7 +74,7 @@ func SaveKeyToFile(filename string) error {
 // generateCertificate creates new certificate
 func generateCertificate(certFile, keyFile string) error {
 	var err error
-	cert, pkey, err = mitm.NewAuthority("Proxify CA", organization, time.Duration(24*365)*time.Hour)
+	cert, pkey, err = mitm.NewAuthority(commonName, organization, time.Duration(24*365)*time.Hour)
 	if err != nil {
 		return fmt.Errorf("failed to generate CA Certificate: %w", err)
 	}
@@ -94,7 +97,7 @@ func readCertNKeyFromDisk(certFile, keyFile string) error {
 		return err
 	}
 	if time.Now().After(cert.NotAfter) {
-		return fmt.Errorf("expired certificate found")
+		return errExpired
 	}
 	block, err = readPemFromDisk(keyFile)
 	if err != nil {
@@ -126,8 +129,15 @@ func LoadCerts(dir string) error {
 	if !fileutil.FileExists(certFile) || !fileutil.FileExists(keyFile) {
 		return generateCertificate(certFile, keyFile)
 	}
-	if err := readCertNKeyFromDisk(certFile, keyFile); err != nil {
-		return fmt.Errorf("malformed/expired certificate found generating new ones\nNote: Certificates must be reinstalled")
+	err := readCertNKeyFromDisk(certFile, keyFile)
+	// Only a CA that proxify generated itself is replaced, never the user's own.
+	if errors.Is(err, errExpired) && cert.Subject.CommonName == commonName {
+		// Info, because warnings are only shown with -v
+		gologger.Info().Msgf("The CA certificate in %s expired on %s, generating a new one. It must be reinstalled wherever the old one was trusted.\n", certFile, cert.NotAfter.Format(time.DateOnly))
+		return generateCertificate(certFile, keyFile)
+	}
+	if err != nil {
+		return fmt.Errorf("could not load the CA from %s and %s: %w\nNote: remove both files to generate a new CA, which must then be reinstalled", certFile, keyFile, err)
 	}
 	if cert == nil || pkey == nil {
 		return errors.New("something went wrong, cannot start proxify")
