@@ -158,7 +158,7 @@ func (g *Generator) ReadLog() error {
 		requestResponseString := string(buf)
 
 		// split requestResponseString into request and response parts
-		responseRegex := regexp.MustCompile("\n(HTTP\\/1\\.[0-1] (.|\n)*)")
+		responseRegex := regexp.MustCompile("\n(HTTP\\/[1-3]\\.[0-9] (.|\n)*)")
 		result := responseRegex.FindString(requestResponseString)
 		result = strings.TrimPrefix(result, "\n")
 		var requestResponse swaggergen.RequestResponse

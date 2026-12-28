@@ -49,3 +49,14 @@ func TestSpecMergesBodyFieldsOfEarlierRequests(t *testing.T) {
 		"from": {Type: "number"},
 	}}, params[0].Schema)
 }
+
+func TestUpdateMethodWithoutResponses(t *testing.T) {
+	// A spec file has no responses for a method whose responses were not
+	// logged, so decoding it leaves the map nil.
+	method := &Method{}
+	method.UpdateMethod(RequestResponse{
+		Request:  httptest.NewRequest(http.MethodGet, "/search", nil),
+		Response: &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody},
+	})
+	require.Contains(t, method.Responses, http.StatusOK)
+}
