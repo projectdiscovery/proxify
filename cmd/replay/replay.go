@@ -245,7 +245,12 @@ func visit() filepath.WalkFunc {
 		request.URL = u
 
 		responses[id] = response
-		_, err = httpclient.Do(request)
-		return err
+		resp, err := httpclient.Do(request)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return nil
 	}
 }
