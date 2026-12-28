@@ -2,15 +2,20 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -18,12 +23,12 @@ import (
 	"github.com/projectdiscovery/martian/v3"
 	"github.com/projectdiscovery/proxify/pkg/certs"
 	"github.com/projectdiscovery/tinydns"
+	fileutil "github.com/projectdiscovery/utils/file"
 	permissionutil "github.com/projectdiscovery/utils/permission"
 )
 
 var (
 	httpclient *http.Client
-	response   *http.Response
 	responses  map[string]*http.Response
 )
 
@@ -73,7 +78,14 @@ func main() {
 
 	responses = make(map[string]*http.Response)
 	httpproxy := martian.NewProxy()
-	httpproxy.SetDialContext(dialer.Dial)
+	httpServer, err := localResolver(options.HTTPListenerAddress)
+	if err != nil {
+		gologger.Fatal().Msgf("%s\n", err)
+	}
+	// The local HTTP server answers for every host and port.
+	httpproxy.SetDialContext(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dialer.Dial(ctx, network, httpServer)
+	})
 	httpproxy.SetMITM(certs.GetMitMConfig())
 	proxyListener, err := net.Listen("tcp", options.HTTPProxyListenerAddress)
 	if err != nil {
@@ -95,9 +107,7 @@ func main() {
 		response := responses[key]
 		delete(responses, key)
 
-		for k, v := range response.Header {
-			w.Header().Add(k, strings.Join(v, "; "))
-		}
+		maps.Copy(w.Header(), response.Header)
 		w.WriteHeader(response.StatusCode)
 		io.Copy(w, response.Body) //nolint
 	})
@@ -205,52 +215,140 @@ func visit() filepath.WalkFunc {
 			return nil
 		}
 
-		filename := filepath.Base(path)
-		filename = strings.TrimSuffix(filename, ".txt")
-		filename = strings.TrimSuffix(filename, ".match")
-
-		file, err := os.Open(path)
+		name := strings.TrimSuffix(path, ".txt")
+		if requestFile, ok := strings.CutSuffix(path, ".match.txt"); ok && fileutil.FileExists(requestFile+".txt") {
+			// It holds the response to the request in that file.
+			return nil
+		}
+		content, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		defer func() {
-			_ = file.Close()
-		}()
-		bf := bufio.NewReader(file)
-
-		tokens := strings.Split(filename, "-")
-		host := strings.Join(tokens[:len(tokens)-1], "")
-		id := strings.Split(tokens[len(tokens)-1], ".")[0]
-		log.Println(host, id)
-
-		request, err := http.ReadRequest(bf)
-		if err != nil {
-			return err
+		if match, err := os.ReadFile(name + ".match.txt"); err == nil {
+			content = append(content, match...)
 		}
-		request.Header.Add("proxify", id)
-		response, err = http.ReadResponse(bf, request)
+		request, reply, err := parseLogFile(content)
 		if err != nil {
-			return err
+			gologger.Error().Msgf("Could not replay %s: %s\n", path, err)
+			return nil
 		}
-
-		// We can't have this set. And it only contains "/pkg/net/http/" anyway
-		request.RequestURI = ""
-
-		// Since the req.URL will not have all the information set,
-		// such as protocol scheme and host, we create a new URL
-		u, err := url.Parse("http://" + host)
-		if err != nil {
-			return err
+		if request.Method == http.MethodConnect {
+			// The requests sent through the tunnel are in files of their own.
+			return nil
 		}
-		request.URL = u
+		id := filepath.Base(name)
+		log.Println(request.URL, id)
+		request.Header.Set("proxify", id)
 
-		responses[id] = response
-		resp, err := httpclient.Do(request)
+		responses[id] = reply
+		// Without the client, which follows redirects: they were captured as
+		// separate requests and replay on their own.
+		resp, err := httpclient.Transport.RoundTrip(request)
 		if err != nil {
 			return err
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 		return nil
+	}
+}
+
+// maxStoredBody is where proxify cuts a request body that it stores.
+const maxStoredBody = 4096
+
+// responseStart matches the status line of a stored response.
+var responseStart = regexp.MustCompile(`^HTTP/[0-9]\.[0-9] [0-9]{3}`)
+
+// parseLogFile returns the request and response that proxify stored in a log
+// file, with the request ready to be sent to the host it was captured for. A
+// body that was cut when it was stored is replayed as far as it was kept.
+func parseLogFile(content []byte) (*http.Request, *http.Response, error) {
+	source := bytes.NewReader(content)
+	reader := bufio.NewReader(source)
+	offset := func() int { return len(content) - source.Len() - reader.Buffered() }
+
+	request, err := http.ReadRequest(reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	if request.Host == "" {
+		return nil, nil, errors.New("the request has no host")
+	}
+	head := offset()
+	declared := io.Reader(request.Body)
+	if request.ContentLength > maxStoredBody {
+		declared = io.LimitReader(declared, maxStoredBody)
+	}
+	body, err := io.ReadAll(declared)
+	end := offset()
+	if end < len(content) && content[end-1] != '\n' {
+		// a stored message always ends with a newline
+		end++
+	}
+	// Files of earlier versions hold the request twice.
+	reply := bytes.TrimPrefix(content[end:], content[:end])
+	reply = bytes.TrimPrefix(reply, []byte("\n"))
+	if err != nil || !responseStart.Match(reply) {
+		// The body belongs to an HTTP/2 request without a length, or was cut
+		// further by -max-size.
+		if body, reply = splitAtResponse(content, head); reply == nil {
+			return nil, nil, errors.New("it has no response")
+		}
+	}
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	if len(body) == 0 {
+		// any other empty body is sent in chunks
+		request.Body = http.NoBody
+	}
+	request.ContentLength = int64(len(body))
+	request.TransferEncoding = nil
+	// The client refuses a request with this set, and a request captured
+	// inside a tunnel has no scheme and host in its URL. The local HTTP server
+	// answers without TLS.
+	request.RequestURI = ""
+	request.URL.Scheme = "http"
+	request.URL.Host = request.Host
+
+	reader = bufio.NewReader(bytes.NewReader(reply))
+	response, err := http.ReadResponse(reader, request)
+	if err != nil {
+		return nil, nil, err
+	}
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		// It would stay open, with nothing to send on it.
+		return nil, nil, errors.New("an upgraded connection cannot be replayed")
+	}
+	// The body is stored without chunks, decompressed and possibly cut, so the
+	// headers do not describe it.
+	if body, err = io.ReadAll(reader); err != nil {
+		return nil, nil, err
+	}
+	if int64(len(body)) != response.ContentLength {
+		body = bytes.TrimSuffix(body, []byte("\n"))
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	response.Header.Del("Content-Length")
+	response.Header.Del("Content-Encoding")
+	return request, response, nil
+}
+
+// splitAtResponse returns the request body that starts at head and the response
+// after it, for a body whose length is not known.
+func splitAtResponse(content []byte, head int) (body, reply []byte) {
+	for i := head; ; {
+		next := bytes.Index(content[i:], []byte("\nHTTP/"))
+		if next < 0 {
+			return nil, nil
+		}
+		stored := content[:i+next]
+		i += next + 1
+		if _, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(content[i:])), nil); err != nil {
+			// a line of the body that only looks like a response
+			continue
+		}
+		if half := len(stored) / 2; bytes.Equal(stored[:half], stored[half:]) {
+			stored = stored[:half]
+		}
+		return bytes.TrimSuffix(stored[head:], []byte("\n")), content[i:]
 	}
 }
