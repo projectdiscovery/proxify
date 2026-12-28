@@ -2,10 +2,14 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,5 +113,70 @@ func TestLocalResolver(t *testing.T) {
 	}
 	if _, err := localResolver("5353"); err == nil {
 		t.Fatal("expected an error for an address without a port separator")
+	}
+}
+
+type trackingBody struct {
+	io.Reader
+	read   atomic.Int64
+	closed atomic.Bool
+}
+
+func (b *trackingBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.read.Add(int64(n))
+	return n, err
+}
+
+func (b *trackingBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestVisitDrainsAndClosesResponseBody(t *testing.T) {
+	prevClient := httpclient
+	prevResponses := responses
+	t.Cleanup(func() {
+		httpclient = prevClient
+		responses = prevResponses
+	})
+
+	body := &trackingBody{Reader: strings.NewReader("replay response payload")}
+	httpclient = &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Body:       body,
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	responses = make(map[string]*http.Response)
+
+	capturePath := filepath.Join(t.TempDir(), "example.com-1.txt")
+	capture := "GET / HTTP/1.1\r\nHost: example.com\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	if err := os.WriteFile(capturePath, []byte(capture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(capturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := visit()(capturePath, info, nil); err != nil {
+		t.Fatalf("visit: %v", err)
+	}
+	if got := body.read.Load(); got != int64(len("replay response payload")) {
+		t.Fatalf("expected response body to be drained (%d bytes), read %d", len("replay response payload"), got)
+	}
+	if !body.closed.Load() {
+		t.Fatal("expected response body to be closed")
 	}
 }
