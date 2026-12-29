@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
@@ -21,9 +22,12 @@ var (
 	pkey *rsa.PrivateKey
 )
 
+var errExpired = errors.New("certificate has expired")
+
 const (
 	caKeyName     = "cakey.pem"
 	caCertName    = "cacert.pem"
+	commonName    = "Proxify CA"
 	bits          = 2048
 	organization  = "Proxify CA"
 	country       = "US"
@@ -71,17 +75,27 @@ func SaveKeyToFile(filename string) error {
 // generateCertificate creates new certificate
 func generateCertificate(certFile, keyFile string) error {
 	var err error
-	cert, pkey, err = mitm.NewAuthority("Proxify CA", organization, time.Duration(24*365)*time.Hour)
+	cert, pkey, err = mitm.NewAuthority(commonName, organization, time.Duration(24*365)*time.Hour)
 	if err != nil {
 		return fmt.Errorf("failed to generate CA Certificate: %w", err)
+	}
+	// The key is written first: if one of the two files is not writable, an
+	// expired certificate stays, and the next start tries to replace both again.
+	if err := SaveKeyToFile(keyFile); err != nil {
+		return fmt.Errorf("failed to write private key to file: %w", err)
 	}
 	if err = SaveCAToFile(certFile); err != nil {
 		return fmt.Errorf("failed to save certFile to disk: %w", err)
 	}
-	if err := SaveKeyToFile(keyFile); err != nil {
-		return fmt.Errorf("failed to write private key to file: %w", err)
-	}
 	return nil
+}
+
+// isGeneratedCA reports whether proxify generated the CA itself. A CA that only
+// shares its name, or that another CA issued, belongs to the user.
+func isGeneratedCA(ca *x509.Certificate) bool {
+	return ca.Subject.CommonName == commonName &&
+		slices.Contains(ca.Subject.Organization, organization) &&
+		ca.CheckSignatureFrom(ca) == nil
 }
 
 func readCertNKeyFromDisk(certFile, keyFile string) error {
@@ -94,7 +108,7 @@ func readCertNKeyFromDisk(certFile, keyFile string) error {
 		return err
 	}
 	if time.Now().After(cert.NotAfter) {
-		return fmt.Errorf("expired certificate found")
+		return errExpired
 	}
 	block, err = readPemFromDisk(keyFile)
 	if err != nil {
@@ -103,6 +117,9 @@ func readCertNKeyFromDisk(certFile, keyFile string) error {
 	pkey, err = x509.ParsePKCS1PrivateKey(block.Bytes)
 	if err != nil {
 		return err
+	}
+	if !pkey.PublicKey.Equal(cert.PublicKey) {
+		return errors.New("the private key does not belong to the certificate")
 	}
 	return nil
 }
@@ -126,8 +143,15 @@ func LoadCerts(dir string) error {
 	if !fileutil.FileExists(certFile) || !fileutil.FileExists(keyFile) {
 		return generateCertificate(certFile, keyFile)
 	}
-	if err := readCertNKeyFromDisk(certFile, keyFile); err != nil {
-		return fmt.Errorf("malformed/expired certificate found generating new ones\nNote: Certificates must be reinstalled")
+	err := readCertNKeyFromDisk(certFile, keyFile)
+	// Only a CA that proxify generated itself is replaced, never the user's own.
+	if errors.Is(err, errExpired) && isGeneratedCA(cert) {
+		// Info, because warnings are only shown with -v
+		gologger.Info().Msgf("The CA certificate in %s expired on %s, generating a new one. It must be reinstalled wherever the old one was trusted.\n", certFile, cert.NotAfter.Format(time.DateOnly))
+		return generateCertificate(certFile, keyFile)
+	}
+	if err != nil {
+		return fmt.Errorf("could not load the CA from %s and %s: %w\nNote: remove both files to generate a new CA, which must then be reinstalled", certFile, keyFile, err)
 	}
 	if cert == nil || pkey == nil {
 		return errors.New("something went wrong, cannot start proxify")
