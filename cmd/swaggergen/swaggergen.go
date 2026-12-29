@@ -85,8 +85,9 @@ func (g *Generator) Generate() error {
 
 // WriteSpec writes the spec to a yaml file
 func (g *Generator) WriteSpec() error {
-	// create/open openapi specification yaml file
-	f, err := os.OpenFile(g.Options.outputSpec, os.O_CREATE|os.O_WRONLY, 0644)
+	// create the openapi specification yaml file, or replace the old one,
+	// which CreateSpec has already read
+	f, err := os.OpenFile(g.Options.outputSpec, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return err
 	}
