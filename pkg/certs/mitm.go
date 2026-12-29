@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
@@ -78,13 +79,23 @@ func generateCertificate(certFile, keyFile string) error {
 	if err != nil {
 		return fmt.Errorf("failed to generate CA Certificate: %w", err)
 	}
-	if err = SaveCAToFile(certFile); err != nil {
-		return fmt.Errorf("failed to save certFile to disk: %w", err)
-	}
+	// The key is written first: if one of the two files is not writable, an
+	// expired certificate stays, and the next start tries to replace both again.
 	if err := SaveKeyToFile(keyFile); err != nil {
 		return fmt.Errorf("failed to write private key to file: %w", err)
 	}
+	if err = SaveCAToFile(certFile); err != nil {
+		return fmt.Errorf("failed to save certFile to disk: %w", err)
+	}
 	return nil
+}
+
+// isGeneratedCA reports whether proxify generated the CA itself. A CA that only
+// shares its name, or that another CA issued, belongs to the user.
+func isGeneratedCA(ca *x509.Certificate) bool {
+	return ca.Subject.CommonName == commonName &&
+		slices.Contains(ca.Subject.Organization, organization) &&
+		ca.CheckSignatureFrom(ca) == nil
 }
 
 func readCertNKeyFromDisk(certFile, keyFile string) error {
@@ -106,6 +117,9 @@ func readCertNKeyFromDisk(certFile, keyFile string) error {
 	pkey, err = x509.ParsePKCS1PrivateKey(block.Bytes)
 	if err != nil {
 		return err
+	}
+	if !pkey.PublicKey.Equal(cert.PublicKey) {
+		return errors.New("the private key does not belong to the certificate")
 	}
 	return nil
 }
@@ -131,7 +145,7 @@ func LoadCerts(dir string) error {
 	}
 	err := readCertNKeyFromDisk(certFile, keyFile)
 	// Only a CA that proxify generated itself is replaced, never the user's own.
-	if errors.Is(err, errExpired) && cert.Subject.CommonName == commonName {
+	if errors.Is(err, errExpired) && isGeneratedCA(cert) {
 		// Info, because warnings are only shown with -v
 		gologger.Info().Msgf("The CA certificate in %s expired on %s, generating a new one. It must be reinstalled wherever the old one was trusted.\n", certFile, cert.NotAfter.Format(time.DateOnly))
 		return generateCertificate(certFile, keyFile)
