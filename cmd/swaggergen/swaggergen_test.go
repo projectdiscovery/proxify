@@ -12,7 +12,7 @@ import (
 )
 
 func TestGenerateReadsResponsesOfEveryHTTPVersion(t *testing.T) {
-	for _, proto := range []string{"HTTP/1.0", "HTTP/1.1", "HTTP/2.0"} {
+	for _, proto := range []string{"HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0"} {
 		t.Run(proto, func(t *testing.T) {
 			logDir := t.TempDir()
 			log := "GET /users HTTP/1.1\r\nHost: api.example.com\r\n\r\n" +
