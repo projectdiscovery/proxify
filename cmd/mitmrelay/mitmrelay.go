@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -42,6 +43,19 @@ func httpserver(addr string) error {
 	})
 
 	return http.ListenAndServe(addr, nil)
+}
+
+// httpServerURL returns the URL the HTTP proxy reaches the server listening on
+// addr at. The listen address may leave the host out or use a wildcard.
+func httpServerURL(addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", err
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
 }
 
 func dnsserver(listenAddr, resolverAddr, dnsMap string) {
@@ -103,6 +117,13 @@ func main() {
 	}
 	proxyOpts.Protocol = options.Protocol
 	proxyOpts.HTTPProxy = options.HTTPProxy
+	if options.HTTPProxy != "" {
+		serverURL, err := httpServerURL(options.HTTPListenerAddress)
+		if err != nil {
+			gologger.Fatal().Msgf("Invalid http server address: %s\n", err)
+		}
+		proxyOpts.HTTPServer = serverURL
+	}
 	proxyOpts.RequestMatchReplaceDSL = []string{options.RequestMatchReplaceDSL}
 	proxyOpts.ResponseMatchReplaceDSL = []string{options.ResponseMatchReplaceDSL}
 
