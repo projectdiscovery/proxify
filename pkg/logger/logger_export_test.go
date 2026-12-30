@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -321,4 +322,83 @@ func TestLogResponseWithNilRequestBodyWritesRecord(t *testing.T) {
 func TestVeryVerboseNilRequestBodyDoesNotPanic(t *testing.T) {
 	l := &Logger{options: &OptionsLogger{Verbosity: types.VerbosityVeryVerbose}}
 	l.debugLogRequest([]byte("GET / HTTP/1.1\r\n\r\n"), &http.Request{Method: "GET", Header: http.Header{}})
+}
+
+// A request is queued when it arrives and again with its response. The stores
+// must get it once, or every log file holds the request twice.
+func TestStoresReceiveEachRequestOnce(t *testing.T) {
+	folder := t.TempDir()
+	l := NewLogger(&OptionsLogger{OutputFolder: folder, MaxSize: 1 << 20})
+	store := &captureStore{}
+	l.Store = append(l.Store, store)
+
+	req := postRequest("name=value")
+	userdata := types.UserData{ID: "1", Host: "example.com"}
+	if err := l.LogRequest(req, userdata); err != nil {
+		t.Fatal(err)
+	}
+	finishRequestBody(t, req)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Proto:      "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header:        http.Header{},
+		Body:          io.NopCloser(strings.NewReader("hello")),
+		ContentLength: 5,
+		Request:       req,
+	}
+	userdata.HasResponse = true
+	if err := l.LogResponse(resp, userdata); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Fatal(err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+
+	var saved []string
+	for _, data := range store.all() {
+		saved = append(saved, strings.SplitN(data.DataString, "\r\n", 2)[0])
+	}
+	if want := []string{"POST / HTTP/1.1", "HTTP/1.1 200 OK"}; !slices.Equal(saved, want) {
+		t.Errorf("stored messages = %q, want %q", saved, want)
+	}
+	file, err := os.ReadFile(filepath.Join(folder, "example.com-1.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Type: text/plain\r\n\r\nname=value\n" +
+		"\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello\n"
+	if string(file) != want {
+		t.Errorf("log file = %q, want %q", file, want)
+	}
+}
+
+// With a request callback only the response is logged, so it has to bring the
+// request.
+func TestStoresReceiveRequestLoggedWithResponse(t *testing.T) {
+	l := NewLogger(&OptionsLogger{MaxSize: 1 << 20})
+	store := &captureStore{}
+	l.Store = append(l.Store, store)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Proto:      "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header:  http.Header{},
+		Body:    http.NoBody,
+		Request: &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/"}, Host: "example.com", ProtoMajor: 1, ProtoMinor: 1},
+	}
+	if err := l.LogResponse(resp, types.UserData{ID: "1", Host: "example.com", HasResponse: true}); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+
+	var saved []string
+	for _, data := range store.all() {
+		saved = append(saved, strings.SplitN(data.DataString, "\r\n", 2)[0])
+	}
+	if want := []string{"GET / HTTP/1.1", "HTTP/1.1 200 OK"}; !slices.Equal(saved, want) {
+		t.Errorf("stored messages = %q, want %q", saved, want)
+	}
 }

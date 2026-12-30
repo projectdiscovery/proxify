@@ -481,12 +481,16 @@ func (l *Logger) AsyncWrite() {
 
 		// write to other writers
 		if !dupResponse && len(l.Store) > 0 {
-			// write request first
 			outputData := httpData
-			outputData.Data = reqDump
-			outputData.RawData = reqDump
-			outputData.Userdata.HasResponse = false
-			l.storeWriter(outputData)
+			// A request that was logged is queued on its own before its response,
+			// so writing it again here would store it twice. With a request
+			// callback only the response is logged, and brings the request.
+			if httpData.Response == nil || transaction.requestBody == nil {
+				outputData.Data = reqDump
+				outputData.RawData = reqDump
+				outputData.Userdata.HasResponse = false
+				l.storeWriter(outputData)
+			}
 
 			// write response if available
 			if respChain != nil {
