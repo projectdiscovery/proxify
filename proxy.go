@@ -4,16 +4,17 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"embed"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -941,16 +942,20 @@ func (p *Proxy) hijackNServe(req *http.Request, ctx *martian.Context) error {
 	return nil
 }
 
+// pageFiles holds the page served at http://proxify, so it is there wherever
+// proxify runs.
+//
+//go:embed static/index.html static/coding.png static/pd-favicon.ico static/pd-logo.png static/proxify-logo-white.png
+var pageFiles embed.FS
+
 func getProxifyServerMux() (*http.ServeMux, error) {
-	cwd, err := os.Getwd()
+	page, err := fs.Sub(pageFiles, "static")
 	if err != nil {
-		return nil, fmt.Errorf("failed to get current working directory: %v", err)
+		return nil, fmt.Errorf("failed to read the embedded page: %v", err)
 	}
-	absStaticDirPath := strings.Join([]string{strings.Split(cwd, "cmd")[0], "static"}, "/")
 
 	mux := http.NewServeMux()
-	serveStatic := http.FileServer(http.Dir(absStaticDirPath))
-	mux.Handle("/", serveStatic)
+	mux.Handle("/", http.FileServerFS(page))
 	// download ca cert
 	mux.HandleFunc("/cacert", func(w http.ResponseWriter, r *http.Request) {
 		buffer, err := certs.GetRawCA()
