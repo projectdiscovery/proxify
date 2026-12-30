@@ -24,6 +24,10 @@ func NewMethod(reqRes RequestResponse) *Method {
 // UpdateMethod updates a method
 func (m *Method) UpdateMethod(reqRes RequestResponse) {
 	if reqRes.Response != nil {
+		if m.Responses == nil {
+			// a spec read from a file leaves out the empty map
+			m.Responses = map[int]*Response{}
+		}
 		if _, ok := m.Responses[reqRes.Response.StatusCode]; !ok {
 			m.Responses[reqRes.Response.StatusCode] = NewResponse(reqRes.Response)
 		} else {

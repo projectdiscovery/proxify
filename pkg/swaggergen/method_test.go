@@ -49,3 +49,30 @@ func TestSpecMergesBodyFieldsOfEarlierRequests(t *testing.T) {
 		"from": {Type: "number"},
 	}}, params[0].Schema)
 }
+
+func TestUpdateMethodWithoutResponses(t *testing.T) {
+	// A spec file has no responses for a method whose responses were not
+	// logged, so decoding it leaves the map nil.
+	method := &Method{}
+	method.UpdateMethod(RequestResponse{
+		Request:  httptest.NewRequest(http.MethodGet, "/search", nil),
+		Response: &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody},
+	})
+	require.Contains(t, method.Responses, http.StatusOK)
+}
+
+func TestUpdateMethodWithResponseWithoutContent(t *testing.T) {
+	// A hand-written spec can list a response with only a description, so
+	// decoding it leaves the content map nil.
+	method := &Method{Responses: map[int]*Response{http.StatusOK: {Description: "OK"}}}
+	method.UpdateMethod(RequestResponse{
+		Request: httptest.NewRequest(http.MethodGet, "/search", nil),
+		Response: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       http.NoBody,
+		},
+	})
+	require.Equal(t, "OK", method.Responses[http.StatusOK].Description)
+	require.Contains(t, method.Responses[http.StatusOK].Content, "application/json")
+}
