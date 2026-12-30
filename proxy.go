@@ -98,6 +98,7 @@ type Proxy struct {
 	upstreams   *roundRobinDialer
 	proxifyMux  *http.ServeMux // serve banner page and static files
 	listenAddr  string
+	listenTCP   *net.TCPAddr
 	auth        *credentials
 	reverse     *url.URL
 }
@@ -261,7 +262,7 @@ func (p *Proxy) ModifyRequest(req *http.Request) error {
 
 	if p.reverse != nil {
 		rewriteForReverse(req, p.reverse)
-	} else if stringsutil.EqualFoldAny(req.Host, "proxify", "proxify:443", "proxify:80", p.listenAddr) {
+	} else if stringsutil.EqualFoldAny(req.Host, "proxify", "proxify:443", "proxify:80", p.listenAddr) || p.isOwnAddr(req.Host) {
 		// hijack if this is true
 		return p.hijackNServe(req, ctx)
 	}
@@ -620,6 +621,9 @@ func (p *Proxy) Run() error {
 		if err != nil {
 			gologger.Fatal().Msgf("failed to setup listener got %v", err)
 		}
+		// Set before the sniffing listener below, which accepts right away.
+		p.listenAddr = l.Addr().String()
+		p.listenTCP, _ = l.Addr().(*net.TCPAddr)
 		if p.reverse != nil || p.options.Transparent {
 			timeout := time.Duration(0)
 			if p.options.Transparent {
@@ -631,7 +635,6 @@ func (p *Proxy) Run() error {
 			}
 			l = newSniffTLSListener(l, certs.GetMitMConfig().TLS(), timeout, passthrough)
 		}
-		p.listenAddr = l.Addr().String()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -679,7 +682,7 @@ func (p *Proxy) relayRedirectedTLS(conn net.Conn, serverName string) bool {
 	}
 	go func() {
 		defer func() { _ = conn.Close() }()
-		upstream, err := p.Dialer.Dial(context.Background(), "tcp", target)
+		upstream, err := p.refuseSelf(p.Dialer.Dial(context.Background(), "tcp", target))
 		if err != nil {
 			gologger.Warning().Msgf("Could not relay redirected TLS to %s: %s\n", target, err)
 			return
@@ -726,7 +729,7 @@ func (p *Proxy) setupHTTPProxy() error {
 	}
 	hp.SetRoundTripper(rt)
 	dialContextFunc := func(ctx context.Context, a, b string) (net.Conn, error) {
-		return p.Dialer.Dial(ctx, a, b)
+		return p.refuseSelf(p.Dialer.Dial(ctx, a, b))
 	}
 	hp.SetDialContext(dialContextFunc)
 	hp.SetMITM(certs.GetMitMConfig())
@@ -745,7 +748,7 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	// it applies allow/deny rules, custom DNS and upstream proxy chaining
 	roundtrip := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return p.Dialer.Dial(ctx, network, addr)
+			return p.refuseSelf(p.Dialer.Dial(ctx, network, addr))
 		},
 		ForceAttemptHTTP2: true,
 		// Pass bodies through as the server sent them; do not add
@@ -778,7 +781,7 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 		tlsConfig := roundtrip.TLSClientConfig.Clone()
 		tlsConfig.NextProtos = []string{"http/1.1"}
 		roundtrip.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return p.Dialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, strategy, identity)
+			return p.refuseSelf(p.Dialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, strategy, identity))
 		}
 	}
 	// the h2 transport rejects hop-by-hop Connection and Upgrade headers, so such requests stay on HTTP/1.1
@@ -804,7 +807,7 @@ func (p *Proxy) getRoundTripper() (http.RoundTripper, error) {
 	base := h1.Clone()
 	base.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	return newMirrorRoundTripper(base, next, func(ctx context.Context, network, addr string, config *tls.Config, identity *impersonate.Identity) (net.Conn, error) {
-		return p.Dialer.DialTLSWithConfigImpersonate(ctx, network, addr, config, impersonate.Custom, identity)
+		return p.refuseSelf(p.Dialer.DialTLSWithConfigImpersonate(ctx, network, addr, config, impersonate.Custom, identity))
 	})
 }
 
