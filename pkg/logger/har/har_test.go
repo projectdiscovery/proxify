@@ -35,6 +35,24 @@ func TestNewLogger(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestCloseReturnsFinalFlushError(t *testing.T) {
+	tempFilePath := filepath.Join(t.TempDir(), "test.har")
+	logger, err := NewLogger(tempFilePath, time.Hour)
+	require.NoError(t, err)
+
+	// A read-only file still closes cleanly, but writing the final entries
+	// to it fails, which Close must report.
+	require.NoError(t, logger.writer.f.Close())
+	readOnly, err := os.Open(tempFilePath)
+	require.NoError(t, err)
+	logger.writer.f = readOnly
+	request := mustNewRequest(t, "GET", "https://example.com/1")
+	require.NoError(t, logger.martianHarLogger.RecordRequest("1", request))
+	require.NoError(t, logger.martianHarLogger.RecordResponse("1", &http.Response{Request: request}))
+
+	require.Error(t, logger.Close())
+}
+
 func TestAppend(t *testing.T) {
 	tempDir := t.TempDir()
 	tempFilePath := filepath.Join(tempDir, "test.har")
