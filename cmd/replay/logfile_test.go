@@ -128,6 +128,18 @@ func TestParseLogFile(t *testing.T) {
 			t.Errorf("%s: want an error", name)
 		}
 	}
+
+	// proxify stores a body with an encoding it does not decode as it came.
+	for _, encoding := range []string{"x-gzip", "gzip, br", "compress"} {
+		file := "GET / HTTP/1.1\r\nHost: my-api.test\r\n\r\n\nHTTP/1.1 200 OK\r\nContent-Encoding: " + encoding + "\r\n\r\n\x1f\x8b\n"
+		_, response, err := parseLogFile([]byte(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := response.Header.Get("Content-Encoding"); got != encoding {
+			t.Errorf("Content-Encoding = %q, want %q kept for the encoded body", got, encoding)
+		}
+	}
 }
 
 func readAll(t *testing.T, body io.Reader) string {

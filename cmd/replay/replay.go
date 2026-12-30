@@ -328,7 +328,11 @@ func parseLogFile(content []byte) (*http.Request, *http.Response, error) {
 	}
 	response.Body = io.NopCloser(bytes.NewReader(body))
 	response.Header.Del("Content-Length")
-	response.Header.Del("Content-Encoding")
+	// proxify decodes only these, and stores any other encoding as it came.
+	switch strings.ToLower(response.Header.Get("Content-Encoding")) {
+	case "gzip", "deflate", "br", "zstd":
+		response.Header.Del("Content-Encoding")
+	}
 	return request, response, nil
 }
 
