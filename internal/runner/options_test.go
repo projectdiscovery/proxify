@@ -28,6 +28,23 @@ func TestValidateRejectsTransparentConflicts(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsInvalidPatterns(t *testing.T) {
+	for flag, options := range map[string]*Options{
+		"-passthrough": {PassThrough: []string{"api.example.com", "*.example.com"}},
+		"-inspect":     {Inspect: []string{"api.example.com", "*.example.com"}},
+	} {
+		err := options.validate()
+		if err == nil || !strings.Contains(err.Error(), flag) || !strings.Contains(err.Error(), `"*.example.com"`) {
+			t.Errorf("%s: err = %v, want one that names the flag and the pattern", flag, err)
+		}
+	}
+	for _, pattern := range []string{"example.com", `.*\.example\.com`, `(.*\.)?google\.co.in.*`, `^api\.example\.com:443$`} {
+		if err := (&Options{PassThrough: []string{pattern}}).validate(); err != nil {
+			t.Errorf("-passthrough %s: %v", pattern, err)
+		}
+	}
+}
+
 func TestParseOptionsValidatesConfigFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

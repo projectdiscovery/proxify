@@ -2,9 +2,11 @@ package runner
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/projectdiscovery/goflags"
@@ -242,6 +244,21 @@ func (options *Options) validate() error {
 
 	if len(options.PassThrough) > 0 && len(options.Inspect) > 0 {
 		return errors.New("can't use -passthrough and -inspect at the same time")
+	}
+	if err := validatePatterns("-passthrough", options.PassThrough); err != nil {
+		return err
+	}
+	return validatePatterns("-inspect", options.Inspect)
+}
+
+// validatePatterns rejects a list with an invalid regular expression. Such a
+// pattern matches no host, so -passthrough would intercept a host that was
+// meant to be left alone.
+func validatePatterns(flag string, patterns []string) error {
+	for _, pattern := range patterns {
+		if _, err := regexp.Compile(pattern); err != nil {
+			return fmt.Errorf("invalid %s pattern %q, expected a regular expression such as '.*\\.example\\.com': %w", flag, pattern, err)
+		}
 	}
 	return nil
 }
