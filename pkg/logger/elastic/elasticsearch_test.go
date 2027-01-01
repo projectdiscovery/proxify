@@ -90,3 +90,42 @@ func TestDeprecatedOptionIsNotWritten(t *testing.T) {
 		t.Fatalf("generated config:\n%s", out)
 	}
 }
+
+type trackingReadCloser struct {
+	*strings.Reader
+	closed bool
+}
+
+func (t *trackingReadCloser) Close() error {
+	t.closed = true
+	return nil
+}
+
+type staticTransport struct {
+	resp *http.Response
+	err  error
+}
+
+func (s staticTransport) Perform(*http.Request) (*http.Response, error) {
+	return s.resp, s.err
+}
+
+func TestSaveClosesBodyOnErrorStatus(t *testing.T) {
+	body := &trackingReadCloser{Reader: strings.NewReader(`{"error":"boom"}`)}
+	c, err := New(&Options{Addr: "127.0.0.1:9200", IndexName: "proxify"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.esClient.Transport = staticTransport{resp: &http.Response{
+		StatusCode: http.StatusInternalServerError,
+		Status:     "500 Internal Server Error",
+		Header:     http.Header{"X-Elastic-Product": {"Elasticsearch"}},
+		Body:       body,
+	}}
+	if err := c.Save(types.HTTPTransaction{Name: "id1", DataString: "GET / HTTP/1.1"}); err == nil {
+		t.Fatal("expected error for 500 response")
+	}
+	if !body.closed {
+		t.Fatal("response body was not closed on HTTP error status")
+	}
+}

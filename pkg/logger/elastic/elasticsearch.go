@@ -106,14 +106,22 @@ func (c *Client) Save(data types.HTTPTransaction) error {
 		Body:       bytes.NewReader(body),
 	}
 	res, err := updateRequest.Do(context.Background(), c.esClient)
-	if err != nil || res == nil {
+	if err != nil {
 		return errors.New("error thrown by elasticsearch: " + err.Error())
+	}
+	if res == nil {
+		return errors.New("error thrown by elasticsearch: empty response")
+	}
+	if res.Body != nil {
+		defer func() { _ = res.Body.Close() }()
 	}
 	if res.StatusCode >= 300 {
 		return errors.New("elasticsearch responded with an error: " + string(res.String()))
 	}
+	if res.Body == nil {
+		return nil
+	}
 	// Drain response to reuse connection
 	_, er := io.Copy(io.Discard, res.Body)
-	_ = res.Body.Close()
 	return er
 }
