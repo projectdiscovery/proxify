@@ -1,14 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -179,4 +182,117 @@ func TestVisitDrainsAndClosesResponseBody(t *testing.T) {
 	if !body.closed.Load() {
 		t.Fatal("expected response body to be closed")
 	}
+}
+
+func TestVisitDeletesResponseOnRoundTripError(t *testing.T) {
+	prevClient := httpclient
+	prevResponses := responses
+	t.Cleanup(func() {
+		httpclient = prevClient
+		responses = prevResponses
+	})
+
+	httpclient = &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return nil, errors.New("upstream unreachable")
+		}),
+	}
+	responses = make(map[string]*http.Response)
+
+	capturePath := filepath.Join(t.TempDir(), "example.com-err.txt")
+	capture := "GET / HTTP/1.1\r\nHost: example.com\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	if err := os.WriteFile(capturePath, []byte(capture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(capturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := visit()(capturePath, info, nil); err == nil {
+		t.Fatal("expected RoundTrip error")
+	}
+	if len(responses) != 0 {
+		t.Fatalf("expected failed replay response to be evicted, got %d entries", len(responses))
+	}
+}
+
+func TestServeStoredResponse(t *testing.T) {
+	prevResponses := responses
+	t.Cleanup(func() { responses = prevResponses })
+	responses = make(map[string]*http.Response)
+
+	// Missing header or unknown key must return 404 instead of panicking.
+	rec := httptest.NewRecorder()
+	serveStoredResponse(rec, httptest.NewRequest(http.MethodGet, "http://example.com/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing key: got status %d, want 404", rec.Code)
+	}
+
+	body := &trackingBody{Reader: strings.NewReader("stored body")}
+	responsesMu.Lock()
+	responses["req-1"] = &http.Response{
+		StatusCode: http.StatusCreated,
+		Header:     http.Header{"X-Replay": {"yes"}},
+		Body:       body,
+	}
+	responsesMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	req.Header.Set("proxify", "req-1")
+	rec = httptest.NewRecorder()
+	serveStoredResponse(rec, req)
+	if rec.Code != http.StatusCreated || rec.Header().Get("X-Replay") != "yes" || rec.Body.String() != "stored body" {
+		t.Fatalf("first lookup: code=%d header=%q body=%q", rec.Code, rec.Header().Get("X-Replay"), rec.Body.String())
+	}
+	if !body.closed.Load() {
+		t.Fatal("expected stored response body to be closed after serving")
+	}
+
+	// Second lookup for the same key must return 404 instead of panicking.
+	rec = httptest.NewRecorder()
+	serveStoredResponse(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("duplicate lookup: got status %d, want 404", rec.Code)
+	}
+}
+
+func TestReplayResponsesConcurrentRace(t *testing.T) {
+	prevClient := httpclient
+	prevResponses := responses
+	t.Cleanup(func() {
+		httpclient = prevClient
+		responses = prevResponses
+	})
+
+	responses = make(map[string]*http.Response)
+	httpclient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			serveStoredResponse(rec, r)
+			return rec.Result(), nil
+		}),
+	}
+
+	dir := t.TempDir()
+	capture := "GET / HTTP/1.1\r\nHost: example.com\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		path := filepath.Join(dir, fmt.Sprintf("req-%d.txt", i))
+		if err := os.WriteFile(path, []byte(capture), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func(p string, fi os.FileInfo) {
+			defer wg.Done()
+			if err := visit()(p, fi, nil); err != nil {
+				t.Errorf("visit(%s): %v", p, err)
+			}
+		}(path, info)
+	}
+	wg.Wait()
 }
