@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
@@ -28,8 +29,9 @@ import (
 )
 
 var (
-	httpclient *http.Client
-	responses  map[string]*http.Response
+	httpclient  *http.Client
+	responses   map[string]*http.Response
+	responsesMu sync.Mutex
 )
 
 type Options struct {
@@ -102,15 +104,7 @@ func main() {
 	}
 
 	// http server
-	http.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
-		key := req.Header.Get("proxify")
-		response := responses[key]
-		delete(responses, key)
-
-		maps.Copy(w.Header(), response.Header)
-		w.WriteHeader(response.StatusCode)
-		io.Copy(w, response.Body) //nolint
-	})
+	http.HandleFunc("/", serveStoredResponse)
 	go func() {
 		if err := http.ListenAndServe(options.HTTPListenerAddress, nil); err != nil {
 			gologger.Fatal().Msgf("Could not listen and serve: %s\n", err)
@@ -135,6 +129,27 @@ func main() {
 	err = filepath.Walk(root, visit())
 	if err != nil {
 		log.Fatal(err)
+	}
+}
+
+func serveStoredResponse(w http.ResponseWriter, req *http.Request) {
+	key := req.Header.Get("proxify")
+	responsesMu.Lock()
+	response, ok := responses[key]
+	delete(responses, key)
+	responsesMu.Unlock()
+	if !ok || response == nil {
+		http.Error(w, "replay response not found", http.StatusNotFound)
+		return
+	}
+	if response.Body != nil {
+		defer func() { _ = response.Body.Close() }()
+	}
+
+	maps.Copy(w.Header(), response.Header)
+	w.WriteHeader(response.StatusCode)
+	if response.Body != nil {
+		_, _ = io.Copy(w, response.Body) //nolint
 	}
 }
 
@@ -240,11 +255,21 @@ func visit() filepath.WalkFunc {
 		log.Println(request.URL, id)
 		request.Header.Set("proxify", id)
 
+		responsesMu.Lock()
 		responses[id] = reply
+		responsesMu.Unlock()
 		// Without the client, which follows redirects: they were captured as
 		// separate requests and replay on their own.
 		resp, err := httpclient.Transport.RoundTrip(request)
 		if err != nil {
+			responsesMu.Lock()
+			if stored, ok := responses[id]; ok {
+				delete(responses, id)
+				if stored != nil && stored.Body != nil {
+					_ = stored.Body.Close()
+				}
+			}
+			responsesMu.Unlock()
 			return err
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
