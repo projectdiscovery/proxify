@@ -187,3 +187,35 @@ func TestMatchReplaceResponseKeepsBodyOnError(t *testing.T) {
 		t.Fatal("response was changed although the rewrite failed")
 	}
 }
+
+func TestDecodeBodyRejectsDecompressionBomb(t *testing.T) {
+	// Compress a payload larger than maxDecodedBodySize (32 MiB) so a tiny wire
+	// body expands past the cap and must leave the original response untouched.
+	payload := make([]byte, maxDecodedBodySize+1)
+	for _, encoding := range []string{"gzip", "deflate", "br", "zstd"} {
+		t.Run(encoding, func(t *testing.T) {
+			compressed := compress(t, encoding, string(payload))
+			resp := &http.Response{
+				Status: "200 OK", StatusCode: http.StatusOK,
+				Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+				Header:        http.Header{"Content-Encoding": {encoding}, "Content-Length": {strconv.Itoa(len(compressed))}},
+				Body:          io.NopCloser(bytes.NewReader(compressed)),
+				ContentLength: int64(len(compressed)),
+			}
+			p := &Proxy{options: &Options{
+				ResponseDSL: []string{`contains(response, 'x')`},
+			}}
+			p.decodeForResponseRules(resp)
+			if resp.Header.Get("Content-Encoding") != encoding {
+				t.Errorf("Content-Encoding = %q, want %q preserved when decoded body exceeds cap", resp.Header.Get("Content-Encoding"), encoding)
+			}
+			got, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, compressed) {
+				t.Errorf("body was modified (len=%d, want original compressed len=%d)", len(got), len(compressed))
+			}
+		})
+	}
+}

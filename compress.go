@@ -30,8 +30,19 @@ func (p *Proxy) decodeForResponseRules(resp *http.Response) {
 		return
 	}
 
-	raw, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
+	if resp.ContentLength > maxDecodedBodySize {
+		return
+	}
+	origBody := resp.Body
+	raw, err := io.ReadAll(io.LimitReader(origBody, maxDecodedBodySize+1))
+	if int64(len(raw)) > maxDecodedBodySize {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(raw), origBody), origBody}
+		return
+	}
+	_ = origBody.Close()
 	if err != nil {
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		return
@@ -50,7 +61,14 @@ func (p *Proxy) decodeForResponseRules(resp *http.Response) {
 	resp.Uncompressed = true
 }
 
-var errUnsupportedEncoding = errors.New("unsupported content encoding")
+// maxDecodedBodySize caps how many bytes decodeBody will expand when response
+// rules run, preventing compressed bombs from exhausting memory.
+const maxDecodedBodySize = 32 << 20
+
+var (
+	errUnsupportedEncoding = errors.New("unsupported content encoding")
+	errDecodedBodyTooLarge = errors.New("decoded response body exceeds limit")
+)
 
 func decodeBody(encoding string, raw []byte) ([]byte, error) {
 	var r io.Reader
@@ -60,12 +78,14 @@ func decodeBody(encoding string, raw []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer func() { _ = gr.Close() }()
 		r = gr
 	case "deflate":
 		zr, err := zlib.NewReader(bytes.NewReader(raw))
 		if err != nil {
 			return nil, err
 		}
+		defer func() { _ = zr.Close() }()
 		r = zr
 	case "br":
 		r = brotli.NewReader(bytes.NewReader(raw))
@@ -79,5 +99,12 @@ func decodeBody(encoding string, raw []byte) ([]byte, error) {
 	default:
 		return nil, errUnsupportedEncoding
 	}
-	return io.ReadAll(r)
+	decoded, err := io.ReadAll(io.LimitReader(r, maxDecodedBodySize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(decoded)) > maxDecodedBodySize {
+		return nil, errDecodedBodyTooLarge
+	}
+	return decoded, nil
 }
